@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --lib
+
+  live-protocol:
+    name: Live Emby protocol E2E (real ffmpeg)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Generate real media fixtures
+        run: python3 scripts/make_fixtures.py --out "$RUNNER_TEMP/lumen-media" --ffmpeg ffmpeg
+      - name: Build debug server
+        run: cargo build --locked
+      - name: Run 22-test live suite
+        run: |
+          set -euo pipefail
+          export LUMEN_BIND=127.0.0.1:18096
+          export LUMEN_DATA_DIR="$RUNNER_TEMP/lumen-data"
+          export LUMEN_ADMIN_USER=admin
+          export LUMEN_ADMIN_PASSWORD=lumen-e2e-pass
+          export LUMEN_SERVER_NAME='Lumen CI'
+          export LUMEN_FFMPEG=ffmpeg
+          export LUMEN_FFPROBE=ffprobe
+          export LUMEN_MAX_TRANSCODES=2
+          export LUMEN_TRANSCODE_IDLE_SECS=30
+          export LUMEN_MOVIES="$RUNNER_TEMP/lumen-media/Movies"
+          export LUMEN_TVSHOWS="$RUNNER_TEMP/lumen-media/TV"
+          export LUMEN_MUSIC="$RUNNER_TEMP/lumen-media/Music"
+          export RUST_LOG=info
+          ./target/debug/lumen > lumen.log 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18096/health; then break; fi
+            sleep 0.5
+          done
+          sleep 3
+          node tests/e2e.mjs
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-ci-server-log
+          path: lumen.log
+          if-no-files-found: ignore
