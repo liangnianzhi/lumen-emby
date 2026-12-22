@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use subtle::ConstantTimeEq;
 
 pub struct Db {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 fn poison() -> AppError {

@@ -46,9 +46,10 @@ pub async fn overview(State(state): State<Arc<AppState>>, Extension(ctx): Extens
         "OperatingSystem": std::env::consts::OS, "Architecture": std::env::consts::ARCH, "Bind": state.config.bind,
         "DataDir": state.config.data_dir.to_string_lossy(), "TotalItems": state.db.total_items()?,
         "ItemCounts": counts, "Libraries": libs,
-        "Transcoding": { "Enabled": state.transcodes.enabled(), "MaxJobs": state.config.max_transcodes, "IdleSeconds": state.config.transcode_idle_secs, "Ffmpeg": state.config.ffmpeg.as_ref().map(|p| p.to_string_lossy().to_string()) },
-        "MetadataProbe": { "Ffprobe": state.config.ffprobe.as_ref().map(|p| p.to_string_lossy().to_string()) },
-        "TokenTtlSeconds": state.config.token_ttl_secs
+        "Transcoding": { "Enabled": false, "MaxJobs": 0, "IdleSeconds": 0, "Ffmpeg": null },
+        "MetadataProbe": { "Ffprobe": null, "Native": true },
+        "Access": { "Mode": "lan-open", "LoginRequired": false },
+        "LocalUser": { "Id": state.local_user.id, "Name": state.local_user.name }
     })))
 }
 

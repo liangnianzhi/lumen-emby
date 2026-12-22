@@ -1,0 +1,254 @@
+//! JSON management API for the Chinese LAN console. Secrets are write-only: responses expose
+//! configuration state but never return bot tokens, OAuth tokens, API keys or passwords.
+use super::{automation_counts, delete_source, get_job, get_source, list_jobs, list_sources, list_subtitle_jobs, poll_source, redact_error, remove_job, retry_job, save_source, subtitles, Source};
+use crate::auth::AuthCtx;
+use crate::error::{AppError, AppResult};
+use crate::params::{json_bool, json_get_ci, json_str};
+use crate::state::AppState;
+use crate::timeutil::now_unix;
+use crate::util::random_hex;
+use axum::body::Bytes;
+use axum::extract::{Extension, Path, State};
+use axum::Json;
+use rusqlite::params;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+
+fn require_admin(ctx: &AuthCtx) -> AppResult<()> { if ctx.is_admin() { Ok(()) } else { Err(AppError::Forbidden("仅管理员可管理自动化".into())) } }
+fn body_value(body: &Bytes) -> AppResult<Value> { if body.is_empty() { return Ok(json!({})); } serde_json::from_slice(body).map_err(|_| AppError::BadRequest("请求体必须是 JSON".into())) }
+fn db_err(e: impl std::fmt::Display) -> AppError { AppError::Internal(format!("automation api database: {e}")) }
+fn has_secret(config: &Value, key: &str) -> bool { config.get(key).and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false) }
+
+fn sanitize_source(s: &Source) -> Value {
+    let mut config = s.config.clone();
+    let mut configured = Vec::new();
+    if let Some(map) = config.as_object_mut() {
+        for key in ["bot_token", "access_token"] {
+            if map.remove(key).is_some() { configured.push(key); }
+        }
+    }
+    json!({"Id":s.id,"Kind":s.kind,"Name":s.name,"Config":config,"ConfiguredSecrets":configured,"Enabled":s.enabled,"TargetLibraryId":s.target_library_id,"CreatedAt":s.created_at,"LastPollAt":s.last_poll_at,"LastError":s.last_error})
+}
+
+fn redact_telegram_url(url: &str) -> String {
+    for marker in ["/file/bot", "/bot"] {
+        if let Some(idx) = url.rfind(marker) {
+            let rest = &url[idx + marker.len()..];
+            return match rest.find('/') { Some(slash) => format!("{}{}***/{}", &url[..idx], marker, &rest[slash + 1..]), None => "Telegram 文件接口（已隐藏令牌）".to_string() };
+        }
+    }
+    "Telegram 文件接口（已隐藏）".to_string()
+}
+
+fn sanitize_job(j: &super::Job) -> Value {
+    let url = if j.kind == "telegram" { redact_telegram_url(&j.url) } else if j.kind == "cloud115" { "115 官方临时下载地址（已隐藏）".to_string() } else { j.url.clone() };
+    json!({"Id":j.id,"SourceId":j.source_id,"Kind":j.kind,"Title":j.title,"Url":url,"FileName":j.file_name,"TargetLibraryId":j.target_library_id,"Status":j.status,"BytesTotal":j.bytes_total,"BytesDone":j.bytes_done,"Attempts":j.attempts,"Error":j.error.as_deref().map(|e| redact_error(&j.kind, &j.url, e)),"TargetPath":j.target_path,"CreatedAt":j.created_at,"UpdatedAt":j.updated_at,"FinishedAt":j.finished_at})
+}
+
+fn settings_view(state: &Arc<AppState>) -> Value {
+    let get = |k: &str| state.db.get_setting(k).ok().flatten().unwrap_or_default();
+    json!({
+        "OpenSubtitlesApiKeyConfigured": !get("os_api_key").trim().is_empty(),
+        "OpenSubtitlesUsername": get("os_username"),
+        "OpenSubtitlesPasswordConfigured": !get("os_password").is_empty(),
+        "OpenSubtitlesApiBase": get("os_api_base"),
+        "AssrtTokenConfigured": !get("assrt_token").trim().is_empty(),
+        "AssrtApiBase": get("assrt_api_base"),
+        "AutoSubtitles": get("auto_subtitles") == "1",
+        "PollSeconds": state.config.automation_poll_secs,
+        "MaxDownloadMiB": state.config.max_download_bytes / 1048576,
+        "DefaultLanguages": state.config.subtitle_languages.join(",")
+    })
+}
+
+fn automation_view(state: &Arc<AppState>) -> AppResult<Value> {
+    Ok(json!({
+        "Sources": list_sources(&state.db)?.iter().map(sanitize_source).collect::<Vec<_>>(),
+        "Jobs": list_jobs(&state.db, 150)?.iter().map(sanitize_job).collect::<Vec<_>>(),
+        "Subtitles": list_subtitle_jobs(&state.db)?,
+        "Settings": settings_view(state),
+        "Counts": automation_counts(&state.db)?
+    }))
+}
+
+/// GET /Lumen/Admin/Automation — everything the console needs in one compact snapshot.
+pub async fn snapshot(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?; Ok(Json(automation_view(&state)?))
+}
+
+fn validate_config(state: &AppState, kind: &str, config: &Value) -> Result<(), String> {
+    let text = |k: &str| config.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let check_url = |u: &str| -> Result<(), String> { let parsed = url::Url::parse(u).map_err(|_| "地址格式无效".to_string())?; if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() { return Err("只支持 http/https 地址".into()); } Ok(()) };
+    match kind {
+        "rss" | "atom" => { let u = text("url"); check_url(&u)?; if u.chars().count() > 2048 { return Err("订阅地址过长".into()); } }
+        "url" => { let u = text("url"); check_url(&u)?; if u.chars().count() > 4096 { return Err("链接过长".into()); } }
+        "telegram" => { if text("bot_token").is_empty() { return Err("请填写 Telegram Bot Token".into()); } if text("chat_id").is_empty() { return Err("请填写频道 Chat ID（例如 -1001234567890）".into()); } let b = text("api_base"); if !b.is_empty() { check_url(&b)?; } }
+        "cloud115" => { if text("access_token").is_empty() { return Err("请填写 115 开放平台访问令牌".into()); } let b = text("api_base"); if !b.is_empty() { check_url(&b)?; } }
+        _ => return Err("来源类型只支持 rss、url、telegram 或 cloud115".into()),
+    }
+    let _ = state; Ok(())
+}
+
+/// POST /Lumen/Admin/Sources
+pub async fn create_source(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, body: Bytes) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let value = body_value(&body)?;
+    let kind = json_str(&value, "kind").unwrap_or_default().trim().to_ascii_lowercase();
+    if kind == "atom" { /* accepted alias for rss parser */ }
+    let name = json_str(&value, "name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| AppError::BadRequest("请填写来源名称".into()))?;
+    if name.chars().count() > 80 { return Err(AppError::BadRequest("来源名称不能超过 80 个字符".into())); }
+    let lib_id = json_str(&value, "target_library_id").or_else(|| json_str(&value, "targetLibraryId")).unwrap_or_default();
+    if state.db.get_library(&lib_id)?.is_none() { return Err(AppError::BadRequest("请选择已存在的目标媒体库".into())); }
+    let config = value.get("config").cloned().unwrap_or_else(|| json!({}));
+    if !config.is_object() { return Err(AppError::BadRequest("config 必须是对象".into())); }
+    let config: Value = config.as_object().unwrap().iter().filter(|(k, _)| !k.ends_with("_configured")).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_,_>>().into();
+    validate_config(&state, &kind, &config).map_err(AppError::BadRequest)?;
+    let now = now_unix();
+    let source = Source { id: random_hex(12), kind, name, config, enabled: json_bool(&value, "enabled").unwrap_or(true), target_library_id: Some(lib_id), cursor: None, created_at: now, last_poll_at: None, last_error: None };
+    save_source(&state.db, &source)?;
+    let worker = state.clone(); let id = source.id.clone();
+    if source.enabled { tokio::spawn(async move { let _ = poll_source(&worker, &id).await; }); }
+    Ok(Json(json!({"Source": sanitize_source(&source)})))
+}
+
+/// PATCH /Lumen/Admin/Sources/{Id} — edits metadata/config or toggles polling. Kind is immutable.
+pub async fn update_source(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>, body: Bytes) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let mut source = get_source(&state.db, &id)?.ok_or_else(|| AppError::NotFound("来源不存在".into()))?;
+    let value = body_value(&body)?;
+    if let Some(name) = json_str(&value, "name") { let name = name.trim().to_string(); if name.is_empty() || name.chars().count() > 80 { return Err(AppError::BadRequest("来源名称长度应为 1–80 个字符".into())); } source.name = name; }
+    if let Some(enabled) = json_bool(&value, "enabled") { source.enabled = enabled; }
+    if let Some(lib) = json_str(&value, "target_library_id").or_else(|| json_str(&value, "targetLibraryId")) { if state.db.get_library(&lib)?.is_none() { return Err(AppError::BadRequest("目标媒体库不存在".into())); } source.target_library_id = Some(lib); }
+    if let Some(incoming) = value.get("config") {
+        let Some(incoming) = incoming.as_object() else { return Err(AppError::BadRequest("config 必须是对象".into())); };
+        let mut merged = source.config.as_object().cloned().unwrap_or_default();
+        for (key, val) in incoming {
+            if key.ends_with("_configured") { continue; }
+            if matches!(key.as_str(), "bot_token" | "access_token") && val.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) { continue; }
+            if val.is_null() { merged.remove(key); } else { merged.insert(key.clone(), val.clone()); }
+        }
+        let merged = Value::Object(merged);
+        validate_config(&state, &source.kind, &merged).map_err(AppError::BadRequest)?;
+        if merged != source.config { source.cursor = None; source.last_error = None; }
+        source.config = merged;
+    }
+    save_source(&state.db, &source)?;
+    Ok(Json(json!({"Source": sanitize_source(&source)})))
+}
+
+pub async fn remove_source(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<axum::http::StatusCode> {
+    require_admin(&ctx)?;
+    if !delete_source(&state.db, &id)? { return Err(AppError::NotFound("来源不存在".into())); }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// POST /Lumen/Admin/Sources/{Id}/Poll — check now. Returns the same report shown in the console.
+pub async fn poll_now(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    if get_source(&state.db, &id)?.is_none() { return Err(AppError::NotFound("来源不存在".into())); }
+    Ok(Json(poll_source(&state, &id).await))
+}
+
+/// POST /Lumen/Admin/Jobs/{Id}/Retry
+pub async fn retry_download(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    if get_job(&state.db, &id)?.is_none() { return Err(AppError::NotFound("任务不存在".into())); }
+    if !retry_job(&state.db, &id)? { return Err(AppError::Conflict("只有失败的下载任务可以重试".into())); }
+    Ok(Json(json!({"Ok":true})))
+}
+
+pub async fn delete_job(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<axum::http::StatusCode> {
+    require_admin(&ctx)?;
+    if get_job(&state.db, &id)?.is_none() { return Err(AppError::NotFound("任务不存在".into())); }
+    if !remove_job(&state.db, &id)? { return Err(AppError::Conflict("任务正在进行或排队中，不能删除".into())); }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// POST /Lumen/Admin/Jobs/ClearFinished — removes finished history only; downloaded files are never deleted.
+pub async fn clear_finished(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let c = state.db.conn.lock().map_err(|_| db_err("lock poisoned"))?;
+    let n = c.execute("DELETE FROM auto_jobs WHERE status IN ('completed','failed')", []).map_err(db_err)?;
+    Ok(Json(json!({"Removed":n})))
+}
+
+/// POST /Lumen/Admin/Subtitles/Scan {provider, languages?} — queue videos without Chinese subtitles.
+pub async fn scan_subtitles(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, body: Bytes) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let value = body_value(&body)?;
+    let provider = json_str(&value, "provider").unwrap_or_else(|| "opensubtitles".into());
+    let languages = json_str(&value, "languages");
+    let queued = subtitles::queue_missing(&state, &provider, languages.as_deref()).map_err(|e| AppError::BadRequest(e.to_string()))?;
+    Ok(Json(json!({"Queued":queued,"Provider":provider})))
+}
+
+pub async fn retry_subtitle(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let c = state.db.conn.lock().map_err(|_| db_err("lock poisoned"))?;
+    let n = c.execute("UPDATE subtitle_jobs SET status='queued',error=NULL,updated_at=?1 WHERE id=?2 AND status IN ('failed','not_found')", params![now_unix(),id]).map_err(db_err)?;
+    if n == 0 { return Err(AppError::Conflict("只有失败或未找到的字幕任务可以重试".into())); }
+    Ok(Json(json!({"Ok":true})))
+}
+
+pub async fn delete_subtitle(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<axum::http::StatusCode> {
+    require_admin(&ctx)?;
+    let c = state.db.conn.lock().map_err(|_| db_err("lock poisoned"))?;
+    let n = c.execute("DELETE FROM subtitle_jobs WHERE id=?1 AND status NOT IN ('queued','working')", params![id]).map_err(db_err)?;
+    if n == 0 { return Err(AppError::Conflict("任务不存在或正在进行".into())); }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// PUT /Lumen/Admin/Settings — write-only credentials. Omitted or blank secret fields keep old values;
+/// explicit clear_* flags erase credentials. Changing an API base URL revokes the credentials previously
+/// stored for the old origin, unless new ones are supplied in the same request. Non-secret options are public.
+pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, body: Bytes) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let value = body_value(&body)?;
+    let db = &state.db;
+    // json_str() treats an empty string as "omitted" for optional Emby query parameters. Settings
+    // need the distinction: an explicit "" clears the non-secret username or a base URL override,
+    // while blank secrets mean "keep the stored secret". Read the raw JSON string here.
+    let raw_string = |key: &str| -> Option<String> {
+        match json_get_ci(&value, key) { Some(Value::String(s)) => Some(s.clone()), _ => None }
+    };
+    let clear_os = json_bool(&value, "clear_opensubtitles").unwrap_or(false);
+    let clear_assrt = json_bool(&value, "clear_assrt").unwrap_or(false);
+    // Validate both URLs before mutating any stored setting, so a bad request cannot leave half a configuration.
+    let parse_base = |field: &str| -> AppResult<Option<String>> {
+        match raw_string(field) {
+            None => Ok(None),
+            Some(raw) => {
+                let normalized = raw.trim().trim_end_matches('/').to_string();
+                if normalized.is_empty() { return Ok(Some(normalized)); }
+                let parsed = url::Url::parse(&normalized).map_err(|_| AppError::BadRequest("API 地址格式无效".into()))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() { return Err(AppError::BadRequest("API 地址只支持 http 或 https".into())); }
+                Ok(Some(normalized))
+            }
+        }
+    };
+    let os_base = parse_base("os_api_base")?;
+    let assrt_base = parse_base("assrt_api_base")?;
+    let delete_keys = |keys: &[&str]| -> AppResult<()> {
+        let c = db.conn.lock().map_err(|_| db_err("lock poisoned"))?;
+        for k in keys { c.execute("DELETE FROM settings WHERE key=?1", params![k]).map_err(db_err)?; }
+        Ok(())
+    };
+    if clear_os { delete_keys(&["os_api_key", "os_username", "os_password", "os_api_base"])?; }
+    if clear_assrt { delete_keys(&["assrt_token", "assrt_api_base"])?; }
+    if let Some(new_base) = os_base {
+        let old_base = db.get_setting("os_api_base")?.unwrap_or_default().trim().trim_end_matches('/').to_string();
+        if new_base != old_base { delete_keys(&["os_api_key", "os_username", "os_password"])?; }
+        if new_base.is_empty() { delete_keys(&["os_api_base"])?; } else { db.set_setting("os_api_base", &new_base)?; }
+    }
+    if let Some(new_base) = assrt_base {
+        let old_base = db.get_setting("assrt_api_base")?.unwrap_or_default().trim().trim_end_matches('/').to_string();
+        if new_base != old_base { delete_keys(&["assrt_token"])?; }
+        if new_base.is_empty() { delete_keys(&["assrt_api_base"])?; } else { db.set_setting("assrt_api_base", &new_base)?; }
+    }
+    if let Some(v) = json_str(&value, "os_api_key") { let v = v.trim(); if !v.is_empty() { db.set_setting("os_api_key", v)?; } }
+    if let Some(v) = json_str(&value, "os_password") { if !v.is_empty() { db.set_setting("os_password", &v)?; } }
+    if let Some(v) = json_str(&value, "assrt_token") { let v = v.trim(); if !v.is_empty() { db.set_setting("assrt_token", v)?; } }
+    if let Some(v) = raw_string("os_username") { let v = v.trim(); if v.is_empty() { delete_keys(&["os_username"])?; } else { db.set_setting("os_username", v)?; } }
+    if let Some(auto) = json_bool(&value, "auto_subtitles") { db.set_setting("auto_subtitles", if auto { "1" } else { "0" })?; }
+    Ok(Json(automation_view(&state)?))
+}

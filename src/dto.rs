@@ -10,8 +10,8 @@ pub fn user_dto(user: &User, server_id: &str, server_name: &str) -> Value {
         "Id": user.id,
         "ServerId": server_id,
         "ServerName": server_name,
-        "HasPassword": !user.password_hash.is_empty(),
-        "HasConfiguredPassword": !user.password_hash.is_empty(),
+        "HasPassword": false,
+        "HasConfiguredPassword": false,
         "PrimaryImageTag": Value::Null,
         "LastLoginDate": user.last_login_at.map(format_iso8601),
         "LastActivityDate": user.last_login_at.map(format_iso8601),
@@ -64,8 +64,8 @@ pub fn public_user_dto(user: &User, server_id: &str, server_name: &str) -> Value
         "Id": user.id,
         "ServerId": server_id,
         "ServerName": server_name,
-        "HasPassword": !user.password_hash.is_empty(),
-        "HasConfiguredPassword": !user.password_hash.is_empty(),
+        "HasPassword": false,
+        "HasConfiguredPassword": false,
         "PrimaryImageTag": Value::Null,
         "PrimaryImageAspectRatio": Value::Null
     })
@@ -269,19 +269,7 @@ pub fn media_source_dto(state: &AppState, item: &StoredItem, token: Option<&str>
     let default_sub = media.subtitles.iter().find(|s| s.is_default).map(|s| s.index);
     let direct_url = direct_stream_url(item, token, opts.device_id.as_deref());
     // Stored item types are Movie/Episode/...; the playable media kind lives in media_type.
-    let can_transcode = opts.allow_transcode && state.transcodes.enabled() && item.media_type.as_deref() == Some("Video");
-    let transcode_url = if can_transcode {
-        let device = opts.device_id.clone().unwrap_or_default();
-        let psid = opts.play_session_id.clone().unwrap_or_default();
-        let bitrate = opts.max_bitrate.unwrap_or(8_000_000).clamp(400_000, 60_000_000);
-        let audio = opts.audio_index.or(default_audio).unwrap_or(-1);
-        let mut url = format!(
-            "/emby/Videos/{}/master.m3u8?DeviceId={}&MediaSourceId={}&PlaySessionId={}&VideoCodec=h264&AudioCodec=aac&MaxStreamingBitrate={}&MaxAudioChannels=2&AudioStreamIndex={}&StartTimeTicks=0&TranscodingContainer=ts&TranscodingProtocol=hls&SegmentContainer=ts&MinSegments=1&BreakOnNonKeyFrames=false",
-            item.id, encode_url_component(&device), item.id, encode_url_component(&psid), bitrate, audio
-        );
-        if let Some(t) = token.filter(|t| !t.is_empty()) { url.push_str(&format!("&api_key={}", encode_url_component(t))); }
-        Some(url)
-    } else { None };
+    // v0.2 is a direct-play-only media center: no transcode engine or HLS advertisement.
     let mut v = json!({
         "Id": item.id,
         "Path": crate::util::clean_path(std::path::Path::new(&media.path)),
@@ -298,7 +286,7 @@ pub fn media_source_dto(state: &AppState, item: &StoredItem, token: Option<&str>
         "DefaultSubtitleStreamIndex": default_sub,
         "SupportsDirectPlay": true,
         "SupportsDirectStream": true,
-        "SupportsTranscoding": can_transcode,
+        "SupportsTranscoding": false,
         "DirectStreamUrl": direct_url,
         "AddApiKeyToDirectStreamUrl": false,
         "IsRemote": false,
@@ -311,14 +299,6 @@ pub fn media_source_dto(state: &AppState, item: &StoredItem, token: Option<&str>
         "Formats": [],
         "RequiredHttpHeaders": {}
     });
-    if let Some(obj) = v.as_object_mut() {
-        if let Some(url) = transcode_url {
-            obj.insert("TranscodingUrl".into(), json!(url));
-            obj.insert("TranscodingSubProtocol".into(), json!("hls"));
-            obj.insert("TranscodingContainer".into(), json!("ts"));
-            obj.insert("TranscodingMimeType".into(), json!("video/mp2t"));
-        }
-    }
     Some(v)
 }
 

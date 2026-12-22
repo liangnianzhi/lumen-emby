@@ -7,7 +7,6 @@ use crate::models::{MediaFile, PlaySession, StoredItem};
 use crate::params::{ci_get, ci_i64, json_bool, json_get_ci, json_i64, json_str, QueryMap};
 use crate::state::AppState;
 use crate::timeutil::now_unix;
-use crate::transcode::TranscodeOptions;
 use crate::util::{content_disposition_attachment, encode_url_component, parse_range, random_hex};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
@@ -102,9 +101,8 @@ fn http_date(unix_secs: u64) -> String {
 
 /// GET|HEAD /Videos/{Id}/{file} — dispatch stream, master.m3u8 and main.m3u8.
 pub async fn video_file(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path((id, file)): Path<(String, String)>, method: Method, headers: HeaderMap, Query(q): Query<QueryMap>) -> AppResult<Response> {
+    let _ = (&ctx, &q);
     let lower = file.to_ascii_lowercase();
-    if lower == "master.m3u8" { return hls_master(&state, &ctx, &id, &q).await; }
-    if lower == "main.m3u8" { return hls_media(&state, &ctx, &id, &q).await; }
     if lower.starts_with("stream") || lower == "universal" { return serve_direct(&state, &id, &method, &headers, false).await; }
     Err(AppError::NotFound("Unknown video delivery route".into()))
 }
@@ -325,75 +323,6 @@ pub async fn playback_info_get(State(state): State<Arc<AppState>>, Extension(ctx
 pub async fn playback_info_post(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>, Query(q): Query<QueryMap>, body: Bytes) -> AppResult<Json<Value>> {
     let value: Value = if body.is_empty() { json!({}) } else { serde_json::from_slice(&body).map_err(|_| AppError::BadRequest("Request body must be valid JSON".into()))? };
     playback_info_impl(&state, &ctx, &id, &q, &value).await
-}
-
-// ---------------------------- HLS ----------------------------
-
-fn m3u8_response(text: String) -> AppResult<Response> {
-    response_builder(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::CONTENT_LENGTH, text.len().to_string())
-        .body(Body::from(text)).map_err(|e| AppError::internal(e.to_string()))
-}
-
-async fn hls_master(state: &AppState, ctx: &AuthCtx, id: &str, q: &QueryMap) -> AppResult<Response> {
-    let item = state.db.get_item(id)?.ok_or_else(|| AppError::NotFound("Item not found".into()))?;
-    let media = item.media.as_ref().ok_or_else(|| AppError::NotFound("Item has no playable media".into()))?;
-    if item.media_type.as_deref() != Some("Video") { return Err(AppError::BadRequest("HLS transcoding is only available for video items".into())); }
-    let bitrate = ci_i64(q, "MaxStreamingBitrate").unwrap_or(8_000_000).clamp(400_000, 60_000_000);
-    // Only honour an audio index that actually names an audio stream; otherwise fall back to the default track.
-    let requested_audio = ci_i64(q, "AudioStreamIndex").filter(|i| media.streams.iter().any(|s| s.stream_type == "Audio" && s.index == *i));
-    let audio_index = requested_audio.or_else(|| media.default_audio_stream_index());
-    let start_ticks = ci_i64(q, "StartTimeTicks").unwrap_or(0).max(0);
-    let opts = TranscodeOptions { start_ticks, audio_index, max_bitrate: bitrate };
-    let job = state.transcodes.start(&item.id, FsPath::new(&media.path), &opts).await?;
-    if !state.transcodes.wait_for_playlist(&job, 20_000).await {
-        return Err(AppError::Unavailable("The transcoder did not produce a playable stream in time".into()));
-    }
-    let w = media.width.unwrap_or(1920).max(2) & !1;
-    let h = media.height.unwrap_or(1080).max(2) & !1;
-    let codecs = if media.streams.iter().any(|s| s.stream_type == "Audio") { "avc1.640029,mp4a.40.2" } else { "avc1.640029" };
-    let variant = format!("main.m3u8?hls_job_id={}&api_key={}", encode_url_component(&job.id), encode_url_component(&ctx.token));
-    let text = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={bitrate},RESOLUTION={w}x{h},CODECS=\"{codecs}\"\n{variant}\n");
-    m3u8_response(text)
-}
-
-async fn hls_media(state: &AppState, ctx: &AuthCtx, id: &str, q: &QueryMap) -> AppResult<Response> {
-    let job_id = ci_get(q, "hls_job_id").ok_or_else(|| AppError::BadRequest("Missing hls_job_id".into()))?;
-    let job = state.transcodes.get_job(job_id).await.ok_or_else(|| AppError::NotFound("Transcode session has ended".into()))?;
-    if job.item_id != id { return Err(AppError::NotFound("Transcode session does not match this item".into())); }
-    let raw = tokio::fs::read_to_string(&job.playlist).await.map_err(|_| AppError::NotFound("Transcode playlist is not ready".into()))?;
-    let token = encode_url_component(&ctx.token);
-    let mut out = String::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') { out.push_str(line); out.push('\n'); }
-        else if trimmed.starts_with("http://") || trimmed.starts_with("https://") { out.push_str(trimmed); out.push('\n'); }
-        else {
-            let sep = if trimmed.contains('?') { '&' } else { '?' };
-            out.push_str(&format!("hls/{}/{}{}api_key={token}\n", job.id, trimmed, sep));
-        }
-    }
-    m3u8_response(out)
-}
-
-/// GET /Videos/{Id}/hls/{JobId}/{Segment} — serve a transcoded MPEG-TS segment.
-pub async fn hls_segment(State(state): State<Arc<AppState>>, Extension(_ctx): Extension<AuthCtx>, Path((id, job_id, segment)): Path<(String, String, String)>, method: Method) -> AppResult<Response> {
-    let valid = segment.starts_with("seg_") && segment.ends_with(".ts") && segment.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-    if !valid { return Err(AppError::NotFound("Invalid segment name".into())); }
-    let job = state.transcodes.get_job(&job_id).await.ok_or_else(|| AppError::NotFound("Transcode session has ended".into()))?;
-    if job.item_id != id { return Err(AppError::NotFound("Transcode session does not match this item".into())); }
-    let path = job.dir.join(&segment);
-    let meta = tokio::fs::metadata(&path).await.map_err(|_| AppError::NotFound("Segment not ready".into()))?;
-    let builder = response_builder(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "video/mp2t")
-        .header(header::CONTENT_LENGTH, meta.len().to_string())
-        .header(header::CACHE_CONTROL, "private, max-age=30");
-    if method == Method::HEAD { return builder.body(Body::empty()).map_err(|e| AppError::internal(e.to_string())); }
-    let file = tokio::fs::File::open(&path).await.map_err(|_| AppError::NotFound("Segment not ready".into()))?;
-    let stream = ReaderStream::with_capacity(file, 64 * 1024);
-    builder.body(Body::from_stream(stream)).map_err(|e| AppError::internal(e.to_string()))
 }
 
 // ---------------------------- playback check-ins ----------------------------

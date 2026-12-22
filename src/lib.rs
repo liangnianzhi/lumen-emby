@@ -2,6 +2,7 @@
 #![recursion_limit = "1024"]
 pub mod admin;
 pub mod auth;
+pub mod automation;
 pub mod config;
 pub mod db;
 pub mod dto;
@@ -15,7 +16,6 @@ pub mod probe;
 pub mod scanner;
 pub mod state;
 pub mod timeutil;
-pub mod transcode;
 pub mod util;
 pub mod web;
 
@@ -32,9 +32,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/lumen/admin/libraries", get(admin::list_libraries).post(admin::create_library))
         .route("/lumen/admin/libraries/:id", put(admin::update_library).patch(admin::update_library).delete(admin::delete_library))
         .route("/lumen/admin/libraries/:id/scan", post(admin::scan_now))
-        .route("/lumen/admin/users", get(admin::list_users).post(admin::create_user))
-        .route("/lumen/admin/users/:id", patch(admin::update_user).put(admin::update_user).delete(admin::delete_user))
-        .route("/lumen/admin/password", post(admin::change_password));
+        .route("/lumen/admin/automation", get(automation::api::snapshot))
+        .route("/lumen/admin/sources", post(automation::api::create_source))
+        .route("/lumen/admin/sources/:id", put(automation::api::update_source).patch(automation::api::update_source).delete(automation::api::remove_source))
+        .route("/lumen/admin/sources/:id/poll", post(automation::api::poll_now))
+        .route("/lumen/admin/jobs/clear-finished", post(automation::api::clear_finished))
+        .route("/lumen/admin/jobs/:id/retry", post(automation::api::retry_download))
+        .route("/lumen/admin/jobs/:id", delete(automation::api::delete_job))
+        .route("/lumen/admin/subtitles/scan", post(automation::api::scan_subtitles))
+        .route("/lumen/admin/subtitles/:id/retry", post(automation::api::retry_subtitle))
+        .route("/lumen/admin/subtitles/:id", delete(automation::api::delete_subtitle))
+        .route("/lumen/admin/settings", put(automation::api::update_settings));
 
     let app = Router::new()
         // Embedded web console
@@ -92,7 +100,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/items/:id/images/:image_type/:index/:tag/:format/:mw/:mh/:pct/:unplayed", get(media::item_image_extended))
         // Playback negotiation and direct streams
         .route("/items/:id/playbackinfo", get(media::playback_info_get).post(media::playback_info_post))
-        .route("/videos/:id/hls/:job_id/:segment", get(media::hls_segment).head(media::hls_segment))
         .route("/videos/:id/:source/subtitles/:index/:file", get(media::subtitle_for_source).head(media::subtitle_for_source))
         .route("/videos/:id/subtitles/:index/:file", get(media::subtitle_direct).head(media::subtitle_direct))
         .route("/videos/:id/:source/:file", get(media::video_file_alias).head(media::video_file_alias))

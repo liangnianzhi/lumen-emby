@@ -380,7 +380,7 @@ async fn scan_movies(library: &Library, files: &[CollectedFile], ffprobe: Option
         }
         item.sort_name = nfo.as_ref().and_then(|n| n.sort_title.clone()).unwrap_or_else(|| sort_name(&item.name));
         let etag = file_etag(&file.path);
-        let mut media = analyze_media(&file.path, ffprobe, &etag).await;
+        let mut media = analyze_media(&file.path, &etag).await;
         attach_subtitles(&mut media, file, files);
         item.runtime_ticks = nfo.as_ref().and_then(|n| n.runtime_ticks()).or_else(|| if media.duration_ticks > 0 { Some(media.duration_ticks) } else { None });
         item.etag = Some(etag);
@@ -474,7 +474,7 @@ async fn scan_tv(library: &Library, files: &[CollectedFile], ffprobe: Option<&Pa
         }
         ep.sort_name = ep_nfo.as_ref().and_then(|n| n.sort_title.clone()).unwrap_or_else(|| sort_name(&ep.name));
         let etag = file_etag(&file.path);
-        let mut media = analyze_media(&file.path, ffprobe, &etag).await;
+        let mut media = analyze_media(&file.path, &etag).await;
         attach_subtitles(&mut media, file, files);
         ep.runtime_ticks = ep_nfo.as_ref().and_then(|n| n.runtime_ticks()).or_else(|| if media.duration_ticks > 0 { Some(media.duration_ticks) } else { None });
         ep.etag = Some(etag);
@@ -604,7 +604,7 @@ async fn scan_music(library: &Library, files: &[CollectedFile], ffprobe: Option<
         }
         track.sort_name = track_nfo.as_ref().and_then(|n| n.sort_title.clone()).unwrap_or_else(|| sort_name(&track.name));
         let etag = file_etag(&file.path);
-        let media = analyze_media(&file.path, ffprobe, &etag).await;
+        let media = analyze_media(&file.path, &etag).await;
         track.runtime_ticks = if media.duration_ticks > 0 { Some(media.duration_ticks) } else { track_nfo.as_ref().and_then(|n| n.runtime_ticks()) };
         track.etag = Some(etag);
         track.media = Some(media);
@@ -624,7 +624,7 @@ pub async fn scan_library(state: &Arc<AppState>, library_id: &str) -> AppResult<
     let library = state.db.get_library(library_id)?.ok_or_else(|| AppError::NotFound("Library not found".into()))?;
     let mut warnings = Vec::new();
     let files = collect_all(&library, &mut warnings);
-    let ffprobe = state.config.ffprobe.as_deref();
+    let ffprobe: Option<&Path> = None;
     let (items, media_files) = match library.collection_type.as_str() {
         "movies" => scan_movies(&library, &files, ffprobe).await,
         "tvshows" => scan_tv(&library, &files, ffprobe).await,

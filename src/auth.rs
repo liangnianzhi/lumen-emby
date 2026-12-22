@@ -112,32 +112,30 @@ pub fn request_token(req: &Request) -> Option<String> {
     query_token(req.uri())
 }
 
+/// LAN mode: every request is the local household user. A valid token issued by an Emby
+/// client login is still honoured so its PlaySession can receive playback check-ins.
 pub async fn auth_middleware(State(state): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
-    if req.method() == Method::OPTIONS || is_public(&path) { return next.run(req).await; }
-    // Alternate per-user authentication and public user avatars do not need a token.
-    if path.starts_with("/users/") && (path.ends_with("/authenticate") || path.contains("/images/")) {
-        return next.run(req).await;
-    }
-    let token = match request_token(&req) {
-        Some(t) => t,
-        None => return AppError::Unauthorized("Authentication required: missing access token".into()).into_response(),
-    };
-    let hash = hash_token(&token);
-    let session = match state.db.get_token(&hash) {
-        Ok(Some(s)) => s,
-        Ok(None) => return AppError::Unauthorized("Invalid access token".into()).into_response(),
-        Err(e) => return AppError::internal(e.to_string()).into_response(),
-    };
     let now = now_unix();
-    if session.expires_at <= now {
-        let _ = state.db.delete_token(&hash);
-        return AppError::Unauthorized("Access token has expired".into()).into_response();
+    let user = &state.local_user;
+    let mut ctx = AuthCtx {
+        session: AuthSession {
+            token_hash: String::new(), token: "lumen-local".into(), user_id: user.id.clone(), user_name: user.name.clone(), is_admin: true,
+            session_id: "lan".into(), device_id: "lan".into(), client: "局域网".into(), device_name: "本机".into(), version: env!("CARGO_PKG_VERSION").into(),
+            remote_address: None, created_at: state.started_at, expires_at: i64::MAX, last_seen_at: now,
+        },
+        token: "lumen-local".into(),
+    };
+    if let Some(token) = request_token(&req) {
+        let hash = hash_token(&token);
+        if let Ok(Some(mut session)) = state.db.get_token(&hash) {
+            if session.expires_at > now && session.user_id == user.id {
+                let _ = state.db.touch_token(&hash, now);
+                session.token = token.clone();
+                ctx = AuthCtx { session, token };
+            }
+        }
     }
-    if let Err(e) = state.db.touch_token(&hash, now) { return AppError::internal(e.to_string()).into_response(); }
-    let mut session = session;
-    session.token = token.clone();
-    req.extensions_mut().insert(AuthCtx { session, token });
+    req.extensions_mut().insert(ctx);
     next.run(req).await
 }
 
@@ -173,7 +171,7 @@ fn issue_session(state: &AppState, user: &User, ident: &HashMap<String, String>,
     let client = nonempty("client").unwrap_or_else(|| "Lumen Web".to_string());
     let device_name = nonempty("device").unwrap_or_else(|| "Web".to_string());
     let version = nonempty("version").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    let expires_at = now + state.config.token_ttl_secs.max(60);
+    let expires_at = now + 30 * 86400;
     let auth = AuthSession {
         token_hash: token_hash.clone(), token: token.clone(), user_id: user.id.clone(), user_name: user.name.clone(), is_admin: user.is_admin,
         session_id: session_id.clone(), device_id: device_id.clone(), client: client.clone(), device_name: device_name.clone(), version: version.clone(),
@@ -205,18 +203,9 @@ fn auth_result(state: &AppState, user: &User, token: String, play: &PlaySession)
 }
 
 /// POST /Users/AuthenticateByName — accepts both PascalCase and lowercase Username/Pw keys.
-pub async fn authenticate_by_name(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
-    let value = parse_body(&body)?;
-    let username = json_str(&value, "Username").ok_or_else(|| AppError::Unauthorized("Invalid username or password".into()))?;
-    let password = json_get_ci(&value, "Pw").or_else(|| json_get_ci(&value, "Password"))
-        .and_then(|v| v.as_str()).unwrap_or("");
-    let mut user = match state.db.find_user_by_name(username.trim())? {
-        Some(u) if u.enabled => u,
-        _ => return Err(AppError::Unauthorized("Invalid username or password".into())),
-    };
-    if !verify_password(&user.password_hash, password) {
-        return Err(AppError::Unauthorized("Invalid username or password".into()));
-    }
+/// Compatibility handshake for Emby apps. No credentials are required or checked on the LAN.
+pub async fn authenticate_by_name(State(state): State<Arc<AppState>>, headers: HeaderMap, _body: Bytes) -> AppResult<Json<Value>> {
+    let mut user = state.local_user.clone();
     let ident = client_identity(&headers);
     let (token, play) = issue_session(&state, &user, &ident, remote_address(&headers))?;
     let now = now_unix();
@@ -226,17 +215,8 @@ pub async fn authenticate_by_name(State(state): State<Arc<AppState>>, headers: H
 }
 
 /// POST /Users/{Id}/Authenticate — legacy password-only authentication for a known user id.
-pub async fn authenticate_by_id(State(state): State<Arc<AppState>>, Path(id): Path<String>, headers: HeaderMap, body: Bytes) -> AppResult<Json<Value>> {
-    let value = parse_body(&body)?;
-    let password = json_get_ci(&value, "Pw").or_else(|| json_get_ci(&value, "Password")).and_then(|v| v.as_str()).unwrap_or("");
-    let mut user = match state.db.find_user_by_id(&id)? { Some(u) if u.enabled => u, _ => return Err(AppError::Unauthorized("Invalid username or password".into())) };
-    if !verify_password(&user.password_hash, password) { return Err(AppError::Unauthorized("Invalid username or password".into())); }
-    let ident = client_identity(&headers);
-    let (token, play) = issue_session(&state, &user, &ident, remote_address(&headers))?;
-    let now = now_unix();
-    state.db.touch_login(&user.id)?;
-    user.last_login_at = Some(now);
-    Ok(Json(auth_result(&state, &user, token, &play)))
+pub async fn authenticate_by_id(State(state): State<Arc<AppState>>, Path(_id): Path<String>, headers: HeaderMap, _body: Bytes) -> AppResult<Json<Value>> {
+    authenticate_by_name(State(state), headers, Bytes::new()).await
 }
 
 pub async fn logout(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>) -> AppResult<StatusCode> {
@@ -247,20 +227,17 @@ pub async fn logout(State(state): State<Arc<AppState>>, Extension(ctx): Extensio
 }
 
 pub async fn public_users(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let users: Vec<Value> = state.db.list_users()?.iter().filter(|u| u.enabled).map(|u| public_user_dto(u, &state.server_id, &state.config.server_name)).collect();
-    Ok(Json(Value::Array(users)))
+    Ok(Json(json!([public_user_dto(&state.local_user, &state.server_id, &state.config.server_name)])))
 }
 
 pub async fn get_user(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<Json<Value>> {
     let id = if id.eq_ignore_ascii_case("me") { ctx.user_id().to_string() } else { id };
-    if id != ctx.user_id() && !ctx.is_admin() { return Err(AppError::Forbidden("You may only view your own account".into())); }
-    let user = state.db.find_user_by_id(&id)?.ok_or_else(|| AppError::NotFound("User not found".into()))?;
-    Ok(Json(user_dto(&user, &state.server_id, &state.config.server_name)))
+    if id != state.local_user.id { return Err(AppError::NotFound("User not found".into())); }
+    Ok(Json(user_dto(&state.local_user, &state.server_id, &state.config.server_name)))
 }
 
-pub async fn me(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>) -> AppResult<Json<Value>> {
-    let user = state.db.find_user_by_id(ctx.user_id())?.ok_or_else(|| AppError::NotFound("User not found".into()))?;
-    Ok(Json(user_dto(&user, &state.server_id, &state.config.server_name)))
+pub async fn me(State(state): State<Arc<AppState>>, Extension(_ctx): Extension<AuthCtx>) -> AppResult<Json<Value>> {
+    Ok(Json(user_dto(&state.local_user, &state.server_id, &state.config.server_name)))
 }
 
 fn system_info_public_value(state: &AppState) -> Value {
@@ -286,7 +263,7 @@ pub async fn system_info(State(state): State<Arc<AppState>>) -> Json<Value> {
             ("WebSocketPortNumber", json!(port)), ("HttpServerPortNumber", json!(port)), ("HttpsPortNumber", json!(0)), ("SupportsHttps", json!(false)),
             ("CompletedInstallations", json!([])), ("CanSelfRestart", json!(false)), ("CanSelfUpdate", json!(false)), ("CanLaunchWebBrowser", json!(false)),
             ("ProgramDataPath", json!(data_dir)), ("ItemsByNamePath", json!(data_dir)), ("CachePath", json!(data_dir)), ("LogPath", json!(data_dir)),
-            ("InternalMetadataPath", json!(data_dir)), ("TranscodingTempPath", json!(format!("{data_dir}/transcode"))),
+            ("InternalMetadataPath", json!(data_dir)),
             ("HasUpdateAvailable", json!(false)), ("HardwareAccelerationType", json!("none")), ("EncoderLocation", json!("System")),
             ("WakeOnLanInfo", json!([])), ("IsInMaintenanceMode", json!(false)), ("HasImageEnhancers", json!(false)), ("SupportsAutoRunAtStartup", json!(false)),
         ] { obj.insert(k.to_string(), val); }
