@@ -1,0 +1,18 @@
+{
+  "name": "Lumen",
+  "short_name": "Lumen",
+  "description": "Your library, beautifully lit.",
+  "start_url": "/web/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0d11",
+  "theme_color": "#0b0d11",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

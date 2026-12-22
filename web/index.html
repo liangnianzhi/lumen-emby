@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d11">
+  <meta name="description" content="Lumen — a quiet, fast home for your films, shows and music.">
+  <title>Lumen</title>
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+  <link rel="manifest" href="/web/manifest.json">
+  <link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+<div id="app">
+  <!-- Sign in -->
+  <section id="login-view" class="login-view" aria-label="Sign in">
+    <div class="ambient" aria-hidden="true"><i class="orb orb-a"></i><i class="orb orb-b"></i><i class="orb orb-c"></i><i class="grain"></i></div>
+    <div class="login-intro">
+      <div class="brand brand-hero">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M18.5 13.5 34 24 18.5 34.5Z"/></svg></span>
+        <span class="brand-word">Lumen</span>
+      </div>
+      <p class="intro-kicker">A quieter place for your library</p>
+      <h1>Every frame,<br><em>at home.</em></h1>
+      <p class="intro-copy">Your films, series and music — beautifully organized, streamed straight from your own machine. No accounts to rent. No cloud to feed.</p>
+      <ul class="intro-points">
+        <li><span class="point-dot"></span>Direct play, instant seek</li>
+        <li><span class="point-dot"></span>Private by design</li>
+        <li><span class="point-dot"></span>Small footprint, big picture</li>
+      </ul>
+    </div>
+    <div class="login-panel">
+      <div class="login-card">
+        <div class="login-card-head">
+          <span class="eyebrow">Private screening room</span>
+          <h2>Welcome back</h2>
+          <p>Sign in to <strong id="login-server-name">your media server</strong></p>
+        </div>
+        <form id="login-form" novalidate>
+          <div class="field">
+            <label for="login-username">Username</label>
+            <input id="login-username" name="username" type="text" autocomplete="username" list="user-suggestions" placeholder="Who is watching?" spellcheck="false" autocapitalize="none" required>
+            <datalist id="user-suggestions"></datalist>
+          </div>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <div class="password-wrap">
+              <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Your password" required>
+              <button type="button" id="toggle-password" class="icon-btn password-toggle" aria-label="Show password" title="Show password"></button>
+            </div>
+          </div>
+          <div id="login-error" class="form-error" role="alert" hidden></div>
+          <button type="submit" id="login-submit" class="btn btn-primary btn-block btn-lg"><span class="btn-label">Sign in</span><span class="spinner" aria-hidden="true"></span></button>
+        </form>
+        <p class="login-hint">First run? The administrator password is printed once in the server terminal.</p>
+        <div class="login-card-foot"><span class="status-dot"></span><span id="login-status">Connecting to Lumen…</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Signed-in shell -->
+  <div id="shell" class="shell hidden">
+    <div id="sidebar-scrim" class="sidebar-scrim"></div>
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <a class="brand sidebar-brand" href="#/home" aria-label="Lumen home">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M18.5 13.5 34 24 18.5 34.5Z"/></svg></span>
+        <span class="brand-word">Lumen</span>
+      </a>
+      <nav class="sidebar-nav">
+        <span class="nav-label">Discover</span>
+        <a class="nav-link" href="#/home" data-nav="home"><span class="nav-ico" data-icon="home"></span><span>Home</span></a>
+        <a class="nav-link" href="#/favorites" data-nav="favorites"><span class="nav-ico" data-icon="heart"></span><span>Favorites</span></a>
+        <div id="nav-libraries" class="nav-group"></div>
+        <div id="nav-admin" class="nav-group"></div>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-foot">
+        <div class="sidebar-user">
+          <span id="user-avatar" class="avatar" aria-hidden="true">L</span>
+          <span class="user-meta"><strong id="user-name">—</strong><small id="user-role">Member</small></span>
+          <button id="logout-btn" class="icon-btn" type="button" title="Sign out" aria-label="Sign out" data-icon-btn="logout"></button>
+        </div>
+        <p class="sidebar-version"><span class="status-dot"></span><span id="sidebar-version-text">Lumen</span></p>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-btn menu-toggle" type="button" aria-label="Open navigation" data-icon-btn="menu"></button>
+        <form id="search-form" class="search-box" role="search">
+          <span class="search-ico" data-icon="search"></span>
+          <input id="search-input" type="search" placeholder="Search films, shows, music…" aria-label="Search your library" autocomplete="off" spellcheck="false">
+          <button type="button" id="search-clear" class="search-clear hidden" aria-label="Clear search" data-icon-btn="close"></button>
+        </form>
+        <div class="topbar-right">
+          <a href="#/admin" id="top-admin" class="btn btn-ghost btn-sm hidden"><span data-icon="sliders"></span><span>Console</span></a>
+          <span class="top-avatar avatar" id="top-avatar" aria-hidden="true">L</span>
+        </div>
+      </header>
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Overlays -->
+  <div id="detail" class="detail-layer hidden" role="dialog" aria-modal="true" aria-label="Title details"><div id="detail-content" class="detail-content"></div></div>
+  <div id="player" class="player-layer hidden" role="dialog" aria-modal="true" aria-label="Player"><div class="player-shell" id="player-shell"></div></div>
+  <div id="modal" class="modal-layer hidden" role="dialog" aria-modal="true"><div id="modal-card" class="modal-card"></div></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</div>
+<noscript><div class="noscript">Lumen needs JavaScript to show your library. You can still connect with any Emby-compatible app.</div></noscript>
+<script src="/web/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+[package]
+name = "lumen-emby"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+authors = ["Lumen contributors"]
+description = "Lumen — a lightweight, clean-room Emby-compatible media server"
+license = "MIT"
+repository = "https://github.com/liangnianzhi/lumen-emby"
+readme = "README.md"
+keywords = ["emby", "media-server", "self-hosted", "streaming"]
+categories = ["multimedia::video", "command-line-utilities"]
+
+[lib]
+name = "lumen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lumen"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.7.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "matched-path", "original-uri"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time", "sync", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+blake3 = { version = "1", default-features = false, features = ["std"] }
+roxmltree = "0.20"
+percent-encoding = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+incremental = false
+
+[profile.ci]
+inherits = "release"
+debug = false
+strip = "symbols"
