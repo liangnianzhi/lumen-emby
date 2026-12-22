@@ -1,51 +1,72 @@
-# 资源占用实测
+# Lumen v0.2 实测记录
 
-## 结论摘要
+本文只记录 v0.2.0 的本地实际测量。v0.1 的旧数字（更小二进制、旧空载值）不属于本版本，不能拼接引用。所有数值是单机一次采样，用于说明量级与复现方法，不是跨平台性能保证。
 
-| 项目 | 原始值 | 换算 |
-| --- | ---: | ---: |
-| Windows x64 release 可执行文件 | 2,845,184 字节 | 2.713 MiB（约 2.71 MiB） |
-| 空载 Working Set | 9,830,400 字节 | 9.375 MiB（约 9.38 MiB） |
-| 空载 Private Bytes | 3,186,688 字节 | 3.039 MiB（约 3.04 MiB） |
-| 空载 Peak Working Set | 9,830,400 字节 | 9.375 MiB |
-| release 构建耗时 | 约 36 秒 | 本机已有依赖缓存，不用于跨机比较 |
+## 1. 被测对象
 
-这些是**一次真实 release 进程的实测值**，不是目标承诺。Windows 任务管理器的“内存（专用工作集）”与 PowerShell 的 WorkingSet64/PrivateMemorySize64 口径不同，比较时请使用同一口径。
+| 项目 | 值 |
+| --- | --- |
+| 版本 | Lumen v0.2.0，纯中文免登录、无转码自动化版本 |
+| 构建 | cargo build --release --locked，目标 x86_64-pc-windows-gnu，LLVM-MinGW UCRT 工具链 |
+| 产物 | target/x86_64-pc-windows-gnu/release/lumen.exe |
+| 主机 | Windows x64 本机，非容器、非虚拟机专项基准 |
+| 数据 | 启动时扫描 10 个合成测试条目（电影/剧集/音乐），全新 v0.2 release 数据目录 |
+| 运行环境 | 正常局域网开放配置，RUST_LOG=warn；后端自动化 worker 已启动，但没有配置任何来源、下载或字幕任务 |
+| 外部工具 | 无 FFmpeg/FFprobe/Node/Python 参与运行；v0.2 代码不启动外部媒体进程 |
 
-## 二进制
+Cargo release profile：opt-level = "z"、lto = "fat"、codegen-units = 1、panic = "abort"、strip = "symbols"、debug = false、incremental = false。没有使用 UPX 或额外壳压缩。本次 release 构建输出显示约 36.98 秒；依赖缓存状态会影响时间，这不是干净环境基准。
 
-- 产物：<code>target/x86_64-pc-windows-gnu/release/lumen.exe</code>，<code>Get-Item.Length = 2,845,184</code>。
-- 配置：<code>opt-level="z"</code>、fat LTO、<code>codegen-units=1</code>、strip symbols、panic abort、无 debug info。
-- <code>llvm-objdump -p</code> 导入表只看到系统库：bcryptprimitives、KERNEL32、ntdll、ws2_32、bcrypt、ADVAPI32 以及 UCRT api-ms-win-crt-*，没有 libgcc/LLVM runtime DLL。
-- 网页 HTML/CSS/JS、favicon、SQLite 均编入可执行文件；数据文件只有运行时创建的 SQLite 数据库。
-- debug 可执行文件约 90 MB，含调试信息，仅开发使用，不计入交付指标。
+## 2. 二进制体积
 
-## 采样条件
+| 单位 | 值 |
+| --- | --- |
+| 字节 | 4,460,544 |
+| MiB（1048576 字节） | 4.25390625，约 4.25 MiB |
+| MB（十进制） | 4.460544，约 4.46 MB |
 
-- 时间：2026-12-22，本机 Windows 开发环境；目标 <code>x86_64-pc-windows-gnu</code>，release 配置。
-- 进程：独立终端启动的 release <code>lumen.exe</code>，监听 <code>127.0.0.1:18097</code>，PID 33548（该 PID 仅本次有效）。
-- 全新 <code>LUMEN_DATA_DIR</code>，启动扫描了由真实 ffprobe 生成的 10 个夹具条目（3 个媒体库）。
-- <code>LUMEN_FFMPEG=""</code> 显式关闭转码，<code>LUMEN_FFPROBE</code> 指向本地真实 ffprobe，<code>RUST_LOG=warn</code>。
-- <code>/health</code> 返回正常，等待启动扫描完成后通过 PowerShell <code>Get-Process -Id 33548</code> 读取原始计数器。
+单个可执行文件内已包含 HTTP 服务、SQLite、TLS 客户端、自动化 worker、纯 Rust 探测与中文网页静态资源。无需随附 Node、Python、FFmpeg、DLL 插件目录或前端 node_modules。运行环境不要求安装 SQLite 或 OpenSSL 开发库；Windows 正常系统运行库由工具链目标决定，本次 GNU 构建使用 UCRT。此数字是 Windows x64 特定编译产物；其他平台/优化选项可能不同，本次未实测。
+
+## 3. 空载内存与 CPU
+
+扫描完成并保持空闲后，用 PowerShell <code>Get-Process</code> 读取 release 进程原始计数器：
+
+| 计数器 | 字节数 | 换算 | 含义 |
+| --- | --- | --- | --- |
+| WorkingSet64 | 9,306,112 | 8.875 MiB | 进程工作集，含可共享/可分页物理页，任务管理器常显示的当前内存量级 |
+| PrivateMemorySize64 | 2,818,048 | 2.6875 MiB | 进程私有提交内存，不含共享页 |
+| PeakWorkingSet64 | 9,306,112 | 8.875 MiB | 启动至采样时工作集峰值；本次空载峰值与采样值相同 |
+| PagedMemorySize64 | 2,818,048 | 2.6875 MiB | 可分页内存计数 |
+| CPU 累计时间 | — | 0.15625 秒 | 启动扫描后累计 CPU 时间，非百分比、非持续负载 |
+
+因此对外可简洁写作：**空载工作集约 8.88 MiB，私有内存约 2.69 MiB，release 可执行文件约 4.25 MiB**。这些是二进制字节的二进制单位换算，不使用容易混淆的 GB/MB 小数近似。
+
+## 4. 测量口径与不能外推的边界
+
+- **只测空载**：启动扫描 10 个测试条目后无活跃下载、无字幕搜索/解压、无大量并发请求、无媒体客户端持续播放。自动化 worker 存在但空闲，不代表它处理任务时的内存。
+- **工作集不是全部物理内存**：WorkingSet64 包含共享页；PrivateMemorySize64 是另一口径。不能把两者相加，也不能把工作集当成所有系统缓存。不同 Windows 版本、工具链、页面缓存和采样时刻可能波动。
+- **不是峰值容量承诺**：活跃下载会按流式块处理并写盘，不把整个大文件载入内存；字幕下载有上限并需要解码/ZIP 解压，仍可能提高瞬时内存。并发客户端、超大库扫描、系统文件缓存均未测，不声明“任何情况下不超过 10 MiB”。
+- **没有转码内存**：v0.2 已移除 FFmpeg/转码，不存在转码子进程或分片缓存；这减少了外部进程开销，但不代表可直接播放任意编码。
+- **调试二进制不是指标**：本地 debug 构建工作集约 22 MiB（22,958,080 字节），是未优化开发产物，不用于宣传 release 占用。
+- **没有与其他软件同机基准比较**：本文不给未经同环境测量的“比某软件省多少倍”结论。v0.1 数字与 v0.2 不同版本，不混用。
+- **单次本机结果**：未做几十次采样统计、Linux/macOS 测量或 CI 产物测量；这些是后续工作，不是已经完成的证据。
+
+## 5. 复现步骤
+
+1. 构建 release（工具链示例见 [BUILD.md](BUILD.md)）：
 
 ~~~powershell
-$p = Get-Process -Id 33548
-$p.WorkingSet64
-$p.PrivateMemorySize64
-$p.PeakWorkingSet64
-$p.CPU
+cargo +stable-x86_64-pc-windows-gnu build --release --locked --target x86_64-pc-windows-gnu
+(Get-Item ./target/x86_64-pc-windows-gnu/release/lumen.exe).Length
 ~~~
 
-得到 WorkingSet64 9,830,400、PrivateMemorySize64 3,186,688、PeakWorkingSet64 9,830,400、CPU 0.40625 秒。换算以 1 MiB = 1,048,576 字节：9,830,400 / 1,048,576 = 9.375；3,186,688 / 1,048,576 = 3.0390625。
+2. 准备干净的数据目录与合成测试媒体，启动 release 服务。首次启动会扫描并建库；等日志稳定、health 正常后再测量，避免把启动峰值误当稳态。
+3. 确认进程路径，不要误测同机其他 lumen 或旧 debug 实例：
 
-## 口径与未测量项
+~~~powershell
+$p = Get-Process lumen | Where-Object { $_.Path -like '*x86_64-pc-windows-gnu*release*' }
+$p | Select-Object Id, Path, WorkingSet64, PrivateMemorySize64, PeakWorkingSet64, PagedMemorySize64, CPU
+~~~
 
-- Working Set 包含进程映射的共享页，Private Bytes 是提交的私有内存；两者都不是“Rust 堆分配精确总和”。Peak 在空载时与当前 Working Set 相同。
-- 以上是**空载空闲**值：启动扫描完成，无浏览器持续轮询、无正在播放、无转码。请求并发、大库扫描、SQLite 页缓存增长、长时运行碎片、音乐/图片批量加载下的峰值**尚未测量**，不要把它当作满载内存上限。
-- FFmpeg 是外部子进程，即使启用也**不计入** Lumen 进程 Working Set；其内存取决于编码器与视频输入。
-- Linux/macOS 的二进制大小和 RSS 未在本机实测，需在对应平台用 <code>ls -lh target/release/lumen</code> 或 <code>/usr/bin/time -v</code>/<code>ps -o rss</code> 记录；不要直接把 Windows 数字移植成其他平台结果。
-- 没有做与 Emby/Jellyfin 的同条件对照，因此只陈述 Lumen 的实测数字，不做无依据的倍数宣传。
+4. 重复采样多次并记录同一进程，而不是轮询时重建进程。若要用任务管理器核对，注意不同工具对工作集/私有内存的命名不同。
 
-## 复现建议
-
-在全新数据目录启动 release 服务并完成扫描，记录 PID 后立即读取计数器；同时用 <code>Get-FileHash -Algorithm SHA256</code> 或 <code>sha256sum</code> 记录产物摘要。若需报告活跃负载，请同时记录客户端数量、请求类型、是否启用 FFmpeg、采样时刻及父/子进程内存，避免把不同口径混在一起。
+本次本地交付在 Windows x64 GNU release 上观察到的结果：二进制 4,460,544 字节；空载 Working Set 9,306,112 字节；空载 Private 2,818,048 字节。其他场景尚未测量，文档保持这一边界。

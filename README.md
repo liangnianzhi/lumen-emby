@@ -1,196 +1,202 @@
-<div align="center">
-  <img src="assets/lumen-mark.svg" width="104" alt="Lumen logo">
-  <h1>Lumen · 流明</h1>
-  <p><strong>A quieter place for your library.</strong><br>用 Rust 从零实现、兼容 Emby 协议的轻量级自托管媒体服务器。</p>
-</div>
+<p align="center"><img src="assets/lumen-mark.svg" width="88" alt="Lumen"></p>
 
-> **一句话：** 一个几 MB 的可执行文件、一个内嵌的网页界面、一个本地 SQLite 数据库，就能把你的电影、剧集和音乐变成可直接播放的私人流媒体库。
->
-> Lumen 不是 Emby / Jellyfin 的分支或换皮，而是按公开 Emby 客户端契约重新实现的独立项目。
+<h1 align="center">Lumen 流明 · 自己的轻量媒体中心</h1>
 
-## 目录
+<p align="center">一个从零编写的 Rust 媒体服务器：界面纯中文、局域网免登录、原画直连，并能自动从订阅、网盘、频道和字幕站整理你的媒体库。</p>
 
-- [状态与实测底座](#状态与实测底座)
-- [功能总览](#功能总览)
-- [五分钟上手](#五分钟上手)
-- [配置项](#配置项)
-- [连接 Emby 客户端](#连接-emby-客户端)
-- [项目结构](#项目结构)
-- [文档导航](#文档导航)
-- [已知边界](#已知边界)
+**当前版本：v0.2.0** · 协议兼容 Emby · 原创实现 · MIT 许可证
 
-## 状态与实测底座
+> Lumen 是本项目从零编写的原创软件，不是 Emby 的改名版、分支或第三方工具。Emby 在这里只是客户端通信协议的兼容目标，项目与其没有隶属或官方认证关系。v0.2 按实际自用需求重构：**不转码、不依赖 FFmpeg/FFprobe、不要求登录、只提供中文界面**。
 
-当前版本 **v0.1.0**，是可日常试用、可继续演进的工程基线。以下数字来自本仓库实际构建和进程采样，不是估算值；环境、口径和原始字节数见 [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)。
+## v0.2 为什么不同
 
-| 指标 | 实测 | 说明 |
-| --- | ---: | --- |
-| Windows x64 release 可执行文件 | **2,845,184 字节（2.71 MiB）** | `opt-level = z`、fat LTO、单 codegen unit、`panic = abort`、strip |
-| 空载 Working Set | **9.38 MiB**（9,830,400 字节，精确 9.375 MiB） | release、已扫描 3 个测试库共 10 个条目、FFmpeg 禁用、`RUST_LOG=warn` |
-| 空载 Private Bytes | **3.04 MiB**（3,186,688 字节） | 同一采样点；Working Set 包含共享页，Private 不含 |
-| 单元测试 | **20 / 20 通过** | `cargo test --locked --lib --target x86_64-pc-windows-gnu` |
-| 真实媒体协议 E2E | **22 / 22 通过** | Node 无依赖测试，驱动真实服务、真实 ffprobe 与真实 ffmpeg HLS 转码 |
+v0.1 是一个能直连播放的本地媒体库。v0.2 把它变成一个会自动收集内容的小型媒体中心：
 
-核心服务不需要 Node、Python、Java 或外部 Web 服务器：网页资源与 SQLite 都编进同一个二进制。FFmpeg 是**可选**的运行时组件，只负责元数据探测和按需转码；不安装 FFmpeg 时，扫描文件名和 NFO、直接播放、网页控制台仍然可用。
+- **纯中文、免登录**：打开就是媒体首页；没有账号表单、密码、邮箱或 HTTPS 配置。局域网内直接使用。
+- **自动化采集**：RSS/Atom 订阅、直链、Telegram 频道新帖、115 开放平台授权目录，统一进入采集队列。
+- **自动整理入库**：后台下载到指定媒体库目录，校验完成后原子落盘，自动扫描元数据、海报、字幕并出现在首页。
+- **自动字幕**：支持 OpenSubtitles REST 与 Assrt（射手）字幕检索；也可在新片下载完成后自动为缺失的中文字幕排队。
+- **零转码负担**：浏览器直接播放原始文件，媒体信息由内置纯 Rust 探测器读取，不再启动任何外部媒体进程。
+- **仍然很小**：Windows x64 实测 release 可执行文件约 **4.25 MiB**，空载工作集约 **8.88 MiB**。
 
-## 功能总览
+## 功能一览
 
-### 媒体库
+| 模块 | 现在能做什么 |
+| --- | --- |
+| 媒体库 | 电影、剧集、音乐；自动识别 NFO、季/集、系列、专辑、艺人、海报、背景图、外挂文本字幕 |
+| 中文网页 | 首页、分类库、搜索、详情、原生播放器、继续观看、收藏/已播、自动化管理台；无登录壳、无英文界面 |
+| 直接播放 | MP4/MOV/WebM 等浏览器原生支持的原始直连流；音频直连；HTTP Range、HEAD、ETag 缓存、下载与续播 |
+| Emby 协议 | 公共系统信息、本地用户、Items/Views/Search、图片、PlaybackInfo、播放会话上报、收藏与播放进度等；详见[兼容性说明](docs/COMPATIBILITY.md) |
+| 采集来源 | RSS、Atom、HTTP 直链、Telegram Bot API 频道、115 开放平台官方接口 |
+| 下载管理 | 队列、重试、删除记录、持久去重、空闲/总时限、大小上限、HTML 错误页拒绝、临时文件与原子重命名 |
+| 字幕自动化 | OpenSubtitles、Assrt；中文语言归一为简体/繁体；ZIP 内 SRT 提取、编码识别、时间轴校验、同目录命名、不覆盖已有文件 |
+| 运维 | 单个可执行文件，内嵌全部网页资源；SQLite 单文件数据；中文管理台管理库、来源、任务、字幕和设置 |
 
-- **电影、剧集、音乐** 三类库，多路径，后台扫描，重新扫描会替换索引但绝不修改或删除你的媒体文件。
-- 电影从文件名识别标题与年份；剧集从目录、季/集文件名建立 Series → Season → Episode 树；音乐建立 Artist → Album → Audio 层级。
-- 支持同名 `.nfo`（movie / tvshow / episodedetails / album 等）、本地海报、背景图、封面、演员头像；有 ffprobe 时提取真实容器、时长、码率、分辨率、音视频流与标签。
-- 列表、分页、排序、类型/年份/流派/演员筛选、搜索提示、相似推荐、继续观看、最新添加、下一集。
+## 不做什么（请先看边界）
 
-### 播放
+Lumen 不是完整 Emby 替代品，也没有试图复刻全部功能。当前明确**没有**：
 
-- **直接播放优先**：MP4 视频和 MP3 音频以原文件流式发送，支持单段 `Range`（206 / 416）、`HEAD`、`ETag` / `If-None-Match`（304）、下载响应头。
-- **外挂文本字幕**：SRT、WebVTT、ASS/SSA 字幕发现、语言/强制标记，按需转成 WebVTT 或 SRT，支持 `StartPositionTicks` 续播时间偏移。
-- **可选 HLS 转码**：`PlaybackInfo` 返回 `TranscodingUrl`，ffmpeg 按需生成 MPEG-TS 分片与 event playlist；支持起播时间、指定音轨、最大码率约束、LRU 回收已结束任务、并发上限与空闲回收。
-- **播放进度回传**：Playing / Progress / Stopped / Ping，自动维护继续观看、已播放状态和下一集。
+- 视频/音频实时转码、硬件加速、HLS/DASH 打包；FFmpeg 与 FFprobe 已从产品代码、配置和启动流程中移除。
+- 登录鉴权、用户权限隔离、HTTPS 终止。管理台和 Emby 接口在局域网内默认开放，**不要直接暴露到公网**。
+- 在线刮削服务（TMDB/TVDB 等）或 AI 识别；元数据来自本地文件名、NFO 和内置探测。
+- 内嵌字幕提取、图形字幕（PGS/VobSub）、ASS 渲染或自动帧率校正；只处理外挂 SRT/VTT 文本字幕。
+- 115 分享链接解析、Cookie 抓取、逆向接口或任何绕过授权的方式；只对接官方开放平台 token。
+- 用个人 Telegram 账号或第三方 session 抓取频道；只用官方 Bot API，且机器人须在频道内并有权限。
+- DLNA、直播电视、插件系统、远程控制、离线同步、移动端原生 App。
+- 对所有第三方客户端的兼容性认证。已用真实 HTTP 请求验证协议契约，但没有实机跑官方 Emby 客户端矩阵。
 
-### 用户与网页控制台
+## 快速开始
 
-- 首次启动自动生成管理员和随机密码；PBKDF2-SHA256 密码哈希、随机会话令牌、过期与吊销、禁用用户立即失效。
-- 每个用户独立的收藏、已播放、播放位置、最后播放时间；普通用户与管理员权限分离。
-- 内嵌响应式 Web 界面（原生 HTML/CSS/JS，无 CDN、无前端构建链）：登录、首页精选、最近添加、分类浏览、搜索、收藏、详情、HTML5 播放器、字幕轨、管理员控制台。
-- 控制台：库存统计、转码状态、媒体库增删改与扫描、用户增删改/启用停用/角色/改密、修改自己的密码、系统连接信息。
+### 1. 准备
 
-### Emby 协议面
+安装 Rust 稳定版（项目声明最低 Rust 1.80）和 C 编译器即可。SQLite 已随依赖编译，**运行 Lumen 不需要安装 SQLite、Node.js、Python 或 FFmpeg**。各平台依赖与交叉构建细节见[构建指南](docs/BUILD.md)。
 
-已实现公开系统信息、用户登录与公开用户、视图与条目查询、详情/剧集别名、图片、直接流、字幕、PlaybackInfo、HLS、收藏/已播放/评分、UserData、播放回传、会话列表与注销等主要接口。完整逐项状态见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
+~~~powershell
+git clone https://github.com/liangnianzhi/lumen-emby.git
+cd lumen-emby
+cargo build --release --locked
+.\target\release\lumen.exe
+~~~
 
-## 五分钟上手
+Linux/macOS 把最后一行换成 <code>./target/release/lumen</code>。Windows 也可使用 <code>scripts/build-windows.ps1</code>，Unix 可使用 <code>scripts/build-unix.sh</code>，产物复制到 <code>dist/</code>。GitHub Releases 的跨平台构建工作流已配置，但本次交付**尚未实际触发 Actions**，因此不把尚未观察到的云构建产物当作已验证下载。
 
-### 1. 获取可执行文件
+### 2. 打开中文网页
 
-- **首选**：打开仓库的 [Releases](https://github.com/liangnianzhi/lumen-emby/releases) 页面下载对应平台文件。推送 `v*` 标签后，[release workflow](.github/workflows/release.yml) 会构建 Windows x64、Linux x64、macOS 二进制并附 SHA-256 校验和。
-- 如果还没有可用 Release，或你想使用自己的平台，见 [docs/BUILD.md](docs/BUILD.md) 从源码构建。当前开发机已实际验证 Windows x64 的 release 构建与运行；其他平台由同一套 Rust 代码和 CI 配置覆盖，但尚未在本机会话中实跑。
+默认监听 <code>0.0.0.0:8096</code>，数据放在当前目录的 <code>data/</code>。在同一局域网的浏览器访问：
 
-### 2. 启动
+~~~text
+http://服务器局域网IP:8096
+~~~
 
-Windows PowerShell（把路径换成你的媒体目录；FFmpeg 可选）：
+首次启动没有媒体库，页面会显示空状态。点击左下角**管理**，在“媒体库”中添加服务器上的影片目录并扫描即可。Windows 首次运行若弹出防火墙提示，只需允许专用网络访问。
 
-```powershell
-$env:LUMEN_MOVIES = 'D:\Media\Movies'
-$env:LUMEN_TVSHOWS = 'D:\Media\TV'
-$env:LUMEN_MUSIC = 'D:\Media\Music'
-$env:LUMEN_FFMPEG = 'C:\Tools\ffmpeg.exe'
-$env:LUMEN_FFPROBE = 'C:\Tools\ffprobe.exe'
-.\lumen-windows-x86_64.exe
-```
+### 3. 最小启动示例
 
-Linux / macOS：
+~~~powershell
+$env:LUMEN_BIND = '0.0.0.0:8096'
+$env:LUMEN_DATA_DIR = 'D:/LumenData'
+$env:LUMEN_LOCAL_USER = '客厅'
+$env:LUMEN_MOVIES = 'D:/Media/Movies'
+$env:LUMEN_TVSHOWS = 'D:/Media/TV'
+$env:LUMEN_MUSIC = 'D:/Media/Music'
+.\target\release\lumen.exe
+~~~
 
-```bash
-LUMEN_MOVIES=/srv/media/Movies \
-LUMEN_TVSHOWS=/srv/media/TV \
-LUMEN_MUSIC=/srv/media/Music \
-./lumen-linux-x86_64
-```
+也可以不设任何媒体目录环境变量，完全在中文管理台里添加。数据库、自动化任务和设置都保存在数据目录，备份或迁移时复制整个目录即可。
 
-第一次启动如果未设置 `LUMEN_ADMIN_PASSWORD`，终端会打印一次随机管理员密码，请立即保存。随后打开 **http://127.0.0.1:8096** 登录网页控制台。
+## 接入订阅、网盘、频道和字幕
 
-### 3. 加入媒体
+在中文管理台进入**自动化**：先选择目标媒体库，再添加来源；后台 worker 每隔设定周期拉取新条目、逐个下载并入库。密钥只写不回显，界面和任务快照会隐藏 token 与临时签名链接。
 
-两种方式任选：
-
-1. 启动时用 `LUMEN_MOVIES` / `LUMEN_TVSHOWS` / `LUMEN_MUSIC` 指定目录（多个目录用 `|` 分隔），Lumen 自动创建并扫描。
-2. 启动后在网页 **Server console → Libraries → Add library** 填名称、类型和服务器本机绝对路径。保存后后台扫描，列表会显示条目数与最近扫描时间。
-
-命名建议：电影目录 `片名 (年份)/片名 (年份).mp4`；剧集 `剧名/Season 01/剧名 S01E01.mp4`；音乐 `艺术家/专辑/01 - 曲名.mp3`。海报放 `poster.jpg`，背景 `fanart.jpg`，音乐封面 `cover.jpg`，元数据放同名 `.nfo`。
-
-### 4. 用 Emby 客户端连接
-
-在支持添加 Emby 服务器的客户端里填写 `http://<服务器地址>:8096`，使用 Lumen 的用户名和密码登录即可。Lumen 未内置 TLS：如果要跨公网或不可信网络访问，请放在 HTTPS 反向代理后面，并自行做好访问控制。
-
-## 配置项
-
-Lumen 只读环境变量，不要求配置文件。布尔值接受 `true/false` 语义值。
-
-| 环境变量 | 默认值 | 作用 |
+| 来源 | 配置 | 工作方式与前提 |
 | --- | --- | --- |
-| `LUMEN_BIND` | `0.0.0.0:8096` | HTTP 监听地址；仅本机使用建议 `127.0.0.1:8096` |
-| `LUMEN_DATA_DIR` | `./data` | SQLite 数据库与临时转码分片目录；请指向持久、可写的位置 |
-| `LUMEN_SERVER_NAME` | `Lumen` | 展示给客户端的服务器名 |
-| `LUMEN_ADMIN_USER` | `admin` | 首次初始化管理员用户名 |
-| `LUMEN_ADMIN_PASSWORD` | 自动生成 | 首次初始化管理员密码；之后修改密码请在控制台操作 |
-| `LUMEN_FFMPEG` | `ffmpeg` | ffmpeg 路径；设为空字符串可显式禁用 HLS 转码 |
-| `LUMEN_FFPROBE` | `ffprobe` | ffprobe 路径；找不到时退回文件名/NFO 元数据 |
-| `LUMEN_TRANSCODE` | `true` | 是否允许协商转码 |
-| `LUMEN_MAX_TRANSCODES` | `2` | 同时运行的转码任务上限（1–16） |
-| `LUMEN_TRANSCODE_IDLE_SECS` | `120` | 转码任务空闲回收秒数（10–3600） |
-| `LUMEN_TOKEN_TTL_DAYS` | `90` | 登录令牌有效天数 |
-| `LUMEN_SCAN_ON_START` | `true` | 启动时是否扫描已有媒体库 |
-| `LUMEN_MOVIES` | 未设置 | 自动种子电影库的目录，多个用 `|` 分隔 |
-| `LUMEN_TVSHOWS` | 未设置 | 自动种子剧集库的目录 |
-| `LUMEN_MUSIC` | 未设置 | 自动种子音乐库的目录 |
-| `RUST_LOG` | `info` | 日志级别，例如 `warn`、`info`、`lumen=debug` |
+| RSS / Atom | <code>url</code>，可选标题 | 解析 enclosure 或媒体链接；识别 HTML 错误页；重复 guid 不再入队 |
+| HTTP 直链 | <code>url</code>，可选标题 | 适合稳定可访问的媒体 URL；要求受支持音视频扩展名，不处理磁力链接 |
+| Telegram 频道 | <code>bot_token</code>、<code>chat_id</code>、可选 <code>api_base</code> | 机器人须是频道管理员；只接收加入之后的新频道帖及编辑；官方云 Bot API 下载约 20 MB 上限，大文件可配置自建 Local Bot API |
+| 115 开放平台 | <code>access_token</code>、可选 <code>folder_id</code>、<code>api_base</code> | 仅用已有官方 OAuth access token 读取授权账号自有文件；下载时重新换取临时地址；不解析分享页、不保存 refresh token |
+| OpenSubtitles | API Key、可选用户名/密码 | REST v1 搜索与下载；有账号下载额度限制；只取文本 SRT；支持中文语言偏好 |
+| Assrt 射手 | API token | 字幕服务由 assrt.net 提供；搜索、详情与下载自动节流，遇限流退避重试；只取 SRT 或可解压的 ZIP 内 SRT |
 
-数据目录里最重要的是 `lumen.db`；备份它即可保存用户、媒体索引和观看记录。转码子目录是临时文件，服务退出时会清理。
+**关于 115 的实话**：适配器按官方开放平台文档的 OAuth Bearer、文件列表、下载地址接口实现，并用本地模拟服务验证了请求形状、两阶段地址刷新、去重、脱敏与失败隔离；没有用真实 115 账号实机联调，也没有实现授权码换 token/自动续期。115 官方曾公告自 2026-08-09 起调整开放平台服务，因此当前能否申请或正常调用取决于官方状态。不能用了会明确显示在来源错误里，而不是悄悄改用非官方接口。
 
-## 连接 Emby 客户端
+**关于字幕站**：两家提供方都实现了真实 HTTP 交互并只针对本地 mock 验证，没有声称已在真实付费/免费账号上跑通。来源格式限制、匹配规则、限流和配置步骤详见[自动化指南](docs/AUTOMATION.md)。
 
-Lumen 支持常见 Emby 认证与播放约定：
+## 配置
 
-- 登录：`POST /emby/Users/AuthenticateByName`，请求体 `{"Username":"...","Pw":"..."}`，返回 `User`、`SessionInfo`、`AccessToken`、`ServerId`。
-- 令牌：`X-Emby-Token`、`X-MediaBrowser-Token`、`Authorization`、查询参数 `api_key` 或 `X-Emby-Token`；直接播放 URL 自带 `api_key`，方便外部播放器。
-- 路径和查询键按 ASCII 大小写不敏感处理，`/emby` 前缀可省略，空的可选参数视为未提供。
-- 媒体列表使用 `QueryResult` 包装（`Items` / `TotalRecordCount` / `StartIndex`），`/Items/Latest` 与 `/Sessions` 返回裸数组，`/Items/Resume` 返回包装对象，与 Emby 客户端约定一致。
+全部通过环境变量配置，不要求编辑配置文件。常用项：
 
-协议实现参考公开 Emby OpenAPI 与第三方客户端行为，调研笔记保存在 [docs/research](docs/research)。**本版本没有在真实 Emby 官方 App 或商业客户端上逐一认证**；如果你的客户端遇到兼容问题，请附上请求路径、请求头、响应和客户端版本。
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| <code>LUMEN_BIND</code> | <code>0.0.0.0:8096</code> | 监听地址与端口 |
+| <code>LUMEN_DATA_DIR</code> | <code>./data</code> | SQLite、设置、日志等持久数据目录 |
+| <code>LUMEN_SERVER_NAME</code> | <code>Lumen 媒体库</code> | 系统信息与界面展示名 |
+| <code>LUMEN_LOCAL_USER</code> | <code>客厅</code> | 局域网免登录使用的本地显示名 |
+| <code>LUMEN_SCAN_ON_START</code> | <code>true</code> | 启动时扫描已配置媒体库 |
+| <code>LUMEN_MOVIES</code> / <code>LUMEN_TVSHOWS</code> / <code>LUMEN_MUSIC</code> | 未设置 | 首次启动自动创建的种子媒体库目录；也可只在管理台添加 |
+| <code>LUMEN_AUTOMATION_POLL_SECS</code> | <code>60</code> | 自动来源轮询周期，范围 5–3600 秒 |
+| <code>LUMEN_SUBTITLE_LANGUAGES</code> | <code>zh-cn,zh-tw,zh</code> | 字幕自动匹配语言偏好 |
+| <code>LUMEN_MAX_DOWNLOAD_MB</code> | <code>8192</code> | 单任务下载上限（MiB） |
+| <code>LUMEN_DOWNLOAD_IDLE_SECS</code> | <code>30</code> | 下载流空闲超时，范围 3–600 秒 |
+| <code>LUMEN_DOWNLOAD_TIMEOUT_SECS</code> | <code>21600</code> | 单任务总时限，范围 10–86400 秒 |
+| <code>LUMEN_ASSRT_MIN_INTERVAL_MS</code> | <code>3100</code> | Assrt 请求最小间隔，默认约 19 次/分钟 |
+| <code>LUMEN_RATE_LIMIT_BACKOFF_SECS</code> | <code>65</code> | 字幕站未给出 Retry-After 时的退避秒数 |
+| <code>RUST_LOG</code> | 未设置 | 例如 <code>info</code> 查看扫描与自动化日志；不要把密钥写进日志配置 |
 
-## 项目结构
+来源凭据、字幕 API 设置和自动字幕开关在管理台保存。它们存放在本机数据目录的 SQLite 中，**不是加密保险库**；请限制数据目录访问权限。修改字幕站 base URL 会撤销该站旧凭据，防止旧密钥被发往新地址。完整配置与安全说明见[自动化指南](docs/AUTOMATION.md)。
 
-```text
-src/
-  main.rs        启动、环境配置、管理员初始化、优雅退出
-  lib.rs         Axum 路由表与中间件顺序（规范化 → 鉴权 → 处理器）
-  auth.rs        登录、令牌、会话、公开系统端点
-  admin.rs       网页控制台专用管理 API
-  items.rs       浏览、详情、筛选、收藏、已播放、UserData、回传
-  dto.rs         Emby 风格 DTO、播放源协商、图片/流 URL 构建
-  scanner.rs     目录遍历、命名解析、NFO/图片/ffprobe 入库
-  probe.rs       ffprobe JSON 适配与流信息归一化
-  nfo.rs         NFO XML 元数据解析
-  media.rs       原文件流、Range/ETag、图片、字幕转换、HLS 响应
-  transcode.rs   ffmpeg HLS 作业池、空闲回收、LRU 槽位复用
-  db.rs          SQLite 模式、事务、查询、用户数据、迁移自愈
-  web.rs         内嵌网页资源处理器
-  ...            配置、错误、模型、参数、时间与工具模块
-web/             无依赖原生 HTML/CSS/JS 管理界面与播放器
-tests/e2e.mjs    真实 HTTP 协议端到端套件（22 项）
-scripts/         媒体夹具生成与构建脚本
-.github/         CI 与标签发布工作流
-docs/            构建、兼容性、测试、测量与交接文档
-```
+## 实测占用与验证
 
-请求处理链：`normalize_path` 先统一大小写并去掉可选 `/emby` 前缀，然后才交给 Axum 路由匹配；`auth_middleware` 校验公开路径白名单之外的令牌，并把 `AuthCtx` 注入请求。媒体数据只在扫描/查询时访问 SQLite；大文件直接流式发送，不整段读入内存。
+以下为本机 **Windows x64、Rust GNU/UCRT release** 的真实测量，不是估算或旧版本数据：
 
-## 文档导航
+| 指标 | 实测 |
+| --- | --- |
+| Release 可执行文件 | 4,460,544 字节 = 4.25390625 MiB（约 4.25 MiB） |
+| 空载工作集 Working Set | 9,306,112 字节 = 8.875 MiB |
+| 空载私有内存 Private Bytes | 2,818,048 字节 = 2.6875 MiB |
+| 空载峰值工作集 | 9,306,112 字节 |
+| 测量条件 | 启动扫描 10 个测试媒体条目完成后，无已配置自动来源、无活跃下载/字幕任务、无外部媒体工具 |
+
+这些数字只描述空载，不代表大库扫描、并发下载、大文件传输或字幕解压时的峰值；自动化后端已经启用但未安排任务。测量方法、环境与复现步骤见[实测记录](docs/MEASUREMENTS.md)。
+
+本次交付在本地实际观察到：
+
+- <code>cargo test --locked --lib</code>：**28 通过，0 失败**。
+- 真实 Emby 协议/中文网页/直连播放端到端：**16 通过，0 失败**；同一套核心测试也在 release 二进制上通过。
+- 自动化端到端：**8 通过，0 失败**；由真实 worker 对本机 HTTP mock 完成 RSS/Atom、Telegram、115、下载超时/重试、字幕限流/ZIP、自动字幕等流程。
+- 真实无头浏览器冒烟：中文首页、管理台、详情/播放器、字幕轨，以及确认删除媒体库的后台生效均已观察。
+
+未在本地实际观察：GitHub Actions 工作流运行、Linux/macOS 实机构建、真实第三方 Emby 客户端、真实 115/Telegram/字幕站账号。工作流只是已配置，不能当作已经通过的 CI 徽章。详细范围见[测试指南](docs/TESTING.md)。
+
+## 架构
+
+~~~text
+浏览器（内嵌纯中文单页）
+        │  Emby 风格 HTTP/JSON + Range 直连
+        ▼
+Lumen 单进程（Rust / axum / tokio）
+  ├─ 协议层：规范化路径、免登录本地身份、Items/Playback/Sessions
+  ├─ 媒体层：扫描 → 原生探测 → NFO/图片/字幕 → SQLite 索引
+  ├─ 网页层：include_str 内嵌 HTML/CSS/JS，无 Node 构建链
+  └─ 自动化 worker（tokio 后台任务）
+        ├─ 来源适配：RSS / Atom / 直链 / Telegram Bot / 115 官方 API
+        ├─ 下载器：流式写临时文件 → 校验 → 原子入库 → 扫描
+        └─ 字幕：OpenSubtitles / Assrt → 解码校验 → 同名 SRT
+~~~
+
+关键取舍：
+
+- **直接播放优先**：不引入转码进程与临时分片池，播放器拿到的就是原文件；代价是客户端须原生支持该编码。
+- **原生探测**：解析常见容器头部，得到时长、编码、分辨率、声道等；不追求 FFprobe 的全格式覆盖。
+- **单二进制与 SQLite**：部署就是复制一个文件；持久去重、来源游标、任务和字幕状态都在同一个本地数据库。
+- **写入安全**：下载先写 <code>.lumen-任务.part</code>，校验长度和内容类型后原子改名；字幕临时文件同样不覆盖已有文件。
+- **自动化可恢复**：任务有明确状态与错误信息，重启会把中断中的任务重新排队；失败不会无限自动重试，由用户查看原因后重试。
+
+## 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/BUILD.md](docs/BUILD.md) | 环境准备、各平台构建、发布配置与打包 |
-| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Emby 接口清单、认证/响应约定、与真实客户端兼容边界 |
-| [docs/TESTING.md](docs/TESTING.md) | 单元测试、夹具生成、真实 ffmpeg E2E、排障 |
-| [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) | 体积、空载内存原始数据、采样方法、尚未测量的项目 |
-| [docs/HANDOFF.md](docs/HANDOFF.md) | 给未来无记忆会话的开发交接：现状、决策、坑、下一步优先级 |
-| [docs/research/](docs/research/) | Emby 客户端契约调研原始笔记 |
+| [自动化指南](docs/AUTOMATION.md) | 四类来源、两家字幕站、界面操作、任务状态、限流、脱敏、安全边界和排错 |
+| [兼容性说明](docs/COMPATIBILITY.md) | Emby 风格接口矩阵、鉴权兼容、请求/响应契约、已测与未测客户端边界 |
+| [构建指南](docs/BUILD.md) | Windows/Linux/macOS、GNU 与 MSVC 说明、脚本、Release 工作流、体积剖析 |
+| [测试指南](docs/TESTING.md) | 单元/协议/自动化/浏览器验证范围、如何复现、fixture 说明、故障排查 |
+| [实测记录](docs/MEASUREMENTS.md) | v0.2 二进制与空载内存数字、环境、方法、为什么不能外推 |
+| [交接文档](docs/HANDOFF.md) | 给后续维护者/新会话的架构、决策、修复过的坑、已知缺口与优先级 |
+| [更新日志](CHANGELOG.md) | v0.1 到 v0.2 的变化 |
+| [研究笔记](docs/research/) | v0.1 协议调研历史资料，仅作背景，不代表 v0.2 仍含转码或登录 |
 
-## 已知边界
+## 已知限制与下一步
 
-这是认真打磨的 v0.1.0，而不是宣称与 Emby 100% 等价：
+当前最需要真实世界验证的是**外部服务与客户端兼容性**，而不是继续堆功能：
 
-- 网页界面文案目前为英文；文档以中文为主。
-- 内嵌播放器使用浏览器原生 `<video>`：直接播放 H.264/AAC 等浏览器支持格式；转码回退输出 HLS，适用于原生支持 HLS 的客户端/浏览器，未打包 hls.js，因此 Chromium/Firefox 网页端不保证能播放转码流。
-- 只识别外挂文本字幕，不提取内嵌字幕，不支持 PGS/VobSub 等图形字幕。
-- 不联网抓取 TMDB/TVDB，仅用本地文件、NFO 与 ffprobe；没有 Live TV、插件市场、远程控制、DLNA、同步观看、离线下载转码。
-- 转码固定为软件 H.264/AAC HLS 单档输出，不使用硬件加速；外部 ffmpeg 子进程的内存未计入上面的空载数字。
-- 未做真实第三方客户端矩阵认证；管理控制台使用 Lumen 自有 `/lumen/admin/*` API，不是 Emby 标准管理接口。
+1. 用真实 115 开放平台账号确认授权 token、目录分页、临时下载地址时效与风控错误码；如官方继续收紧，应明确降级而不是使用非公开接口。
+2. 用真实 Telegram 频道与自建 Local Bot API 验证大文件、编辑消息、权限缺失与限流。
+3. 用真实 OpenSubtitles / Assrt 账号检查额度、限流、压缩包格式、候选排序和剧集匹配准确率。
+4. 在真实官方及第三方 Emby 客户端上验证登录兼容、图片尺寸、播放会话和继续观看；目前只有协议级自动化与浏览器直连验证。
+5. 补齐跨平台实机构建与 Actions 运行证据；加入可选 hls.js 仅用于客户端原生不能解码的 HLS 源，但这不等于服务端转码。
+6. 在不突破“本地轻量”的前提下考虑内嵌文本字幕、更多探测格式、更细的匹配评分和库级权限。
 
-完整且更具体的边界、设计决策与后续优先级在 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) 和 [docs/HANDOFF.md](docs/HANDOFF.md)。
+**安全提醒**：免登录是面向可信家庭局域网的设计选择，不是漏洞遗漏。管理接口可增删媒体库、配置来源和触发下载；不要端口映射到公网，不要在不受信共享网络中开放。
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 liangnianzhi。Lumen 是独立项目，与 Emby LLC 无关联；Emby 是其各自权利人的商标。
+MIT。详见 [LICENSE](LICENSE)。Emby 是其权利人的商标；Lumen 与 Emby 官方无关联。

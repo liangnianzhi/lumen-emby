@@ -1,70 +1,161 @@
-# 构建与发布
+# Lumen 构建指南（v0.2.0）
 
-## 已验证环境
+Lumen v0.2 是单个 Rust 可执行文件：网页 HTML/CSS/JS 在编译时嵌入，SQLite 通过 bundled 特性编译，HTTPS 客户端使用 rustls。**运行和构建 Lumen 本体都不需要 FFmpeg、FFprobe、Node.js 或 Python。** 只有生成测试媒体素材时才另需 FFmpeg 与 Python 标准库。
 
-| 项 | 值 |
-| --- | --- |
-| 源码包 | <code>lumen-emby</code> / <code>lumen</code> v0.1.0，edition 2021 |
-| <code>Cargo.toml</code> 声明 | <code>rust-version = "1.80"</code> |
-| 本次实际编译测试 | <code>rustc 1.100.1 (20ddd0171 2026-11-25)</code>，Cargo stable |
-| 本次实际产物 | <code>x86_64-pc-windows-gnu</code> 的 debug 与 release |
-| release 耗时 | 依赖与 crate 共约 36 秒（本机、已下载依赖） |
+## 1. 前置条件
 
-建议直接使用当前 stable Rust；版本低于本次验证版本但满足依赖 MSRV 的组合没有逐一实测。<code>Cargo.lock</code> 已提交，构建和 CI 都使用 <code>--locked</code> 保证可复现。
+- Rust 稳定工具链，项目 Cargo.toml 声明 rust-version = 1.80；本次本地实测使用较新的 stable 工具链。
+- 一个可用的 C 编译器和系统链接器。Windows 推荐 MSVC Build Tools 的“使用 C++ 的桌面开发”；Linux 安装 build-essential（gcc、make、libc 头文件）；macOS 安装 Xcode Command Line Tools。
+- Git 仅用于克隆仓库；也可以下载源码压缩包。运行时不需要 Git。
+- 不需要单独安装 SQLite、OpenSSL 开发包、Node 或媒体工具。若选择 GNU Windows 工具链，见下方特殊说明。
 
-## 依赖
+## 2. 标准构建
 
-- Rust stable 工具链（rustup 安装）。
-- 系统 C 编译器/链接器：rusqlite 的 <code>bundled</code> 特性会从源码编译 SQLite。
-- 可选运行时：<code>ffmpeg</code> 与 <code>ffprobe</code>。不安装不影响直接播放；安装后才有媒体探测与 HLS 转码。仓库不分发 FFmpeg 二进制，也不改变其许可证。
+~~~bash
+git clone https://github.com/liangnianzhi/lumen-emby.git
+cd lumen-emby
+cargo build --release --locked
+~~~
 
-Rust 依赖包括 axum/tokio（HTTP）、rusqlite bundled（SQLite）、pbkdf2/hmac/sha2/subtle/rand（密码与令牌）、blake3（稳定 ID）、roxmltree（NFO）、tokio-util（文件流）等，全部由 Cargo.lock 固定。
+产物位置：
 
-## Windows
+- Windows：target/release/lumen.exe
+- Linux/macOS：target/release/lumen
 
-推荐使用默认的 MSVC 工具链：安装 [rustup](https://rustup.rs/) 与 Visual Studio Build Tools 的“使用 C++ 的桌面开发”工作负载，然后：
+直接运行产物即可，例如 Windows PowerShell 中 <code>.\target\release\lumen.exe</code>，Linux/macOS 中 <code>./target/release/lumen</code>。默认监听 0.0.0.0:8096，在 data/ 建立数据。端口、数据目录、本地用户名和种子媒体目录可通过环境变量调整，见 README 与自动化指南。
+
+开发构建：<code>cargo build --locked</code> 得到 target/debug/lumen(.exe)，体积与内存占用明显大于 release，仅用于开发和测试。不要用 debug 数字代表产品占用。
+
+## 3. 项目构建脚本
+
+Windows PowerShell（在仓库根目录执行）：
 
 ~~~powershell
-rustup default stable
-powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1
+./scripts/build-windows.ps1
+./scripts/build-windows.ps1 -Target x86_64-pc-windows-gnu
+./scripts/build-windows.ps1 -NoPackage
 ~~~
 
-脚本执行 <code>cargo build --release --locked</code>，把产物复制为 <code>dist\lumen.exe</code> 并打印字节数。传入 <code>-Target x86_64-pc-windows-gnu</code> 可构建 GNU 目标，但需要你自行提供可用的链接器环境；<code>-NoPackage</code> 只构建不复制。
+脚本执行 <code>cargo build --release --locked</code>，检查二进制存在，然后把产物复制到 dist/：默认 dist/lumen.exe；指定 Target 时 dist/lumen-&lt;target&gt;.exe。NoPackage 只构建不复制。
 
-本次会话的特殊情况：宿主没有 <code>link.exe</code>，所以本地验证使用 rustup 的 <code>stable-x86_64-pc-windows-gnu</code> 加 llvm-mingw 20261215 的 <code>x86_64-w64-mingw32-gcc.exe</code>，并以 <code>CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER</code> 指定。这是开发机的替代路径，普通用户不需要。用 <code>llvm-objdump -p</code> 检查 release 产物只导入 Windows 系统 DLL/UCRT API 集（KERNEL32、ntdll、ws2_32、bcrypt、ADVAPI32 等），不依赖 libgcc/llvm-mingw 的运行库 DLL。
-
-## Linux / macOS
-
-Debian/Ubuntu 准备：
+Linux/macOS：
 
 ~~~bash
-sudo apt-get update
-sudo apt-get install -y build-essential curl
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source "$HOME/.cargo/env"
-chmod +x scripts/build-unix.sh
-./scripts/build-unix.sh
+bash scripts/build-unix.sh
 ~~~
 
-脚本执行 release 构建，将 <code>target/release/lumen</code> 复制为 <code>dist/lumen-&lt;os&gt;-&lt;arch&gt;</code>。macOS 需要 Xcode Command Line Tools。macOS/Linux 的实际构建由 CI 配置覆盖，但本次 Windows 会话未本地执行它们。
+执行 release 构建并复制到 <code>dist/lumen-系统-架构</code>，加执行权限。这些脚本只打包可执行文件，不生成安装器、systemd 服务或 MSI；需要时自行配置开机启动。
 
-## 直接使用 Cargo
+## 4. Windows：MSVC 与 GNU/UCRT 的说明
 
-~~~bash
+### MSVC（一般用户推荐）
+
+安装 Visual Studio Build Tools 的 C++ 桌面开发组件，使用默认主机三元组：
+
+~~~powershell
+rustup default stable-msvc
 cargo build --release --locked
-cargo test --locked --lib
+.\target\release\lumen.exe
+~~~
+
+### GNU/UCRT（本次交付测量所用）
+
+本次 v0.2 的 Windows x64 release 由 x86_64-pc-windows-gnu 目标、使用 LLVM-MinGW UCRT 工具链构建。命令形状：
+
+~~~powershell
+cargo +stable-x86_64-pc-windows-gnu build --release --locked --target x86_64-pc-windows-gnu
+.\target\x86_64-pc-windows-gnu\release\lumen.exe
+~~~
+
+关键是让 Cargo 找到该目标可用的链接器/编译器。本次环境把 llvm-mingw 的 bin 加入 PATH，并设置：
+
+~~~powershell
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'D:/path/to/llvm-mingw/bin/x86_64-w64-mingw32-gcc.exe'
+~~~
+
+这里 D:/path/to 需替换成自己的实际目录；这不是 Lumen 的固定依赖，也不随仓库分发编译器。普通用户优先用 MSVC，不需要为了运行 Lumen 复现这套交叉工具链。GNU 与 MSVC 生成的 .exe 都是本机 Windows 可执行文件，不能把某个工具链的构建脚本路径当作跨平台保证。
+
+## 5. Cargo 特性与发布配置
+
+Cargo.toml 中主要依赖：
+
+| 依赖 | 用途 |
+| --- | --- |
+| axum / tokio / tokio-util | HTTP 服务、异步任务、流式响应与后台 worker |
+| rusqlite bundled | 内嵌 SQLite 引擎，无需系统 SQLite |
+| reqwest（rustls-tls、json、stream、gzip、multipart） | 自动化访问 RSS、Bot API、115、字幕站与下载流 |
+| roxmltree、zip、encoding_rs、url | XML 解析、ZIP 内 SRT、编码识别、URL 处理 |
+| serde / serde_json、log / env_logger 等 | DTO、配置与日志 |
+
+v0.2 已没有转码模块、没有调用 ffmpeg/ffprobe 的代码或环境变量。tokio 的 process feature 仍可能出现在依赖特性列表里（通用依赖声明残留），但产品运行路径没有启动外部媒体进程；这不影响“无外部工具依赖”的实际行为。测试生成素材的 FFmpeg 调用位于独立的 scripts/make_fixtures.py，不在可执行文件中。
+
+release profile：
+
+~~~toml
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+incremental = false
+~~~
+
+目标是体积优先：opt-level z、全 LTO、单代码单元、panic abort、剥离符号。代价是 release 编译较慢、二进制行为与调试构建在 panic 策略上不同，因此发布前同时跑真实 release 核心测试。本次本地 release 构建约 37 秒（有缓存环境，仅作参考），产物 4,460,544 字节。构建时出现少量未使用代码/导入 warning，不影响成功；没有把 cargo fmt/clippy 作为门槛，也没有声称零 warning。
+
+## 6. 测试素材与本地运行
+
+构建测试素材（可选）：
+
+~~~bash
+python3 scripts/make_fixtures.py --out fixtures/generated/media --ffmpeg ffmpeg
+~~~
+
+要求 Python 3 标准库，以及支持 libx264、aac、libmp3lame 的 ffmpeg 可执行文件；输出合成 H.264/AAC MP4、MP3、JPEG、NFO、SRT。脚本拒绝覆盖已有目录，需明确加 --force。它只是测试数据生成器，不是 Lumen 运行时依赖。仓库不提交生成后的媒体二进制。
+
+手动启动一个干净测试实例（Linux/macOS 示例）：
+
+~~~bash
+export LUMEN_BIND=127.0.0.1:18096
+export LUMEN_DATA_DIR=/tmp/lumen-fresh-data
+export LUMEN_LOCAL_USER=客厅
+export RUST_LOG=info
 ./target/release/lumen
 ~~~
 
-可选环境：<code>LUMEN_FFMPEG=/path/to/ffmpeg</code>、<code>LUMEN_FFPROBE=/path/to/ffprobe</code>。所有运行配置都是环境变量，见 README。
+Windows PowerShell 用 <code>$env:LUMEN_BIND = '127.0.0.1:18096'</code> 等设置同一进程环境。不要把测试实例指向已有生产数据目录，协议测试会断言精确条目数并清理自己创建的库。
 
-## 发布配置
+## 7. GitHub Actions
 
-<code>Cargo.toml</code> 的 <code>[profile.release]</code> 面向小体积：<code>opt-level = "z"</code>、<code>lto = "fat"</code>、<code>codegen-units = 1</code>、<code>panic = "abort"</code>、<code>strip = "symbols"</code>、<code>debug = false</code>、<code>incremental = false</code>。代价是 release 链接较慢，且 panic 不带栈展开；调试时请用 debug 构建。
+### CI
 
-## GitHub Actions
+.github/workflows/ci.yml 配置了：
 
-- <code>.github/workflows/ci.yml</code>：在 Ubuntu / Windows / macOS 跑 <code>cargo test --locked --lib</code>；另一个 Ubuntu 作业安装 ffmpeg、生成真实夹具、构建服务并运行 <code>node tests/e2e.mjs</code>，失败时上传服务日志。
-- <code>.github/workflows/release.yml</code>：<code>v*</code> 标签触发（或手动 workflow_dispatch 仅构建产物）。三个 runner 构建 release，把文件重命名为 <code>lumen-windows-x86_64.exe</code>、<code>lumen-linux-x86_64</code>、<code>lumen-macos</code>；<code>publish</code> 作业生成 <code>SHA256SUMS.txt</code> 并创建 GitHub Release。
+- unit：ubuntu-latest、windows-latest、macos-latest 三平台执行 cargo test --locked --lib。
+- integration：ubuntu-latest 上 protocol 与 automation 两个独立分片，各用全新数据目录启动 debug 服务；安装 Node 22 运行对应测试，安装 FFmpeg 只为生成合成素材，然后上传失败日志。
 
-**证据边界：** 工作流文件已编写并经过人工语法检查，但本次会话只有 GitHub MCP 文件接口，没有执行或观察 Actions runner 的权限。不能把“已配置 CI”写成“CI 已通过”。第一次实际运行后请把结果、runner 平台问题与修正记录到 HANDOFF。
+**状态说明**：这些工作流是本次交付编写的配置，没有在本地或 GitHub 实际观察到运行结果。首次推送后请到仓库 Actions 页面查看；跨平台编译或测试若暴露平台问题，应以真实日志为准修复。README 不显示“CI passing”徽章，因为尚无运行证据。
+
+### Release
+
+.github/workflows/release.yml 在推送 v* 标签或手动 workflow_dispatch 时运行，权限 contents: write：
+
+- 矩阵构建 Ubuntu 22.04 → lumen-linux-x86_64、Windows → lumen-windows-x86_64.exe、macOS → lumen-macos，执行 cargo build --release --locked。
+- 上传命名后的产物，发布 job 下载合并，生成 SHA256SUMS.txt，用 softprops/action-gh-release 发布标签 Release 与自动生成说明。
+- 仅标签推送会发布；手动 dispatch 只构建不发布。**尚未实际触发，仓库目前没有由本工作流产生的已验证二进制 Release。** 本地 Windows GNU release 是独立实测，不等同于工作流成功。
+
+## 8. 常见构建问题
+
+| 问题 | 处理 |
+| --- | --- |
+| 链接器/编译器未找到 | 安装对应平台 C 工具链并打开新的终端，让 PATH 生效；Windows 首选 MSVC |
+| GNU 目标报 linker 或找不到 gcc | 为 GNU 目标安装 MinGW 工具链，并按上文设置 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER 指向真实 gcc；或直接用 MSVC |
+| Windows 覆盖 lumen.exe 失败（Access denied / 文件占用） | 旧服务仍在运行，先正常停止占用该二进制的进程再构建；不要把正在运行的 debug 文件当 release |
+| 首次编译很慢或 target 很大 | reqwest/rustls/axum 等依赖首次编译较慢，debug 产物较大属正常；交付只需 release 单文件，target 不提交 |
+| 运行时出现乱码 | Windows 终端建议 UTF-8；网页本身声明 UTF-8 且仅中文。日志中文编码取决于终端 |
+| 局域网其他设备打不开 | 确认绑定不是仅 127.0.0.1、服务器防火墙允许私有网络入站、访问的是服务器局域网 IP；不要做公网端口映射 |
+| 播放无画面/不支持 | v0.2 不转码，浏览器须原生支持该编码/容器；MP4 H.264/AAC 已实测，其他格式用支持它的客户端直连或先自行转成兼容文件 |
+| 想启用旧转码变量 | v0.2 已删除该功能，设置 LUMEN_FFMPEG 等不会生效；不要混用 v0.1 文档 |
+
+构建完成后的运行验证、测量复现见 [TESTING.md](TESTING.md) 与 [MEASUREMENTS.md](MEASUREMENTS.md)。
