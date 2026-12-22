@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Lumen v0.2 automation E2E: real HTTP worker against a local mock of each upstream protocol.
+// Lumen v0.3 automation E2E: real HTTP worker against a local mock of each upstream protocol.
 // Dependency-free (Node 20+). No real credentials or external network access are used.
 // Usage: LUMEN_TEST_BASE=http://127.0.0.1:18096 LUMEN_TEST_MEDIA=/path/to/generated/media node tests/automation.mjs
 // Use a fresh data directory. The suite creates its own libraries/sources and removes its test records in finally.
@@ -176,7 +176,8 @@ async function handleMock(req, res) {
 const state = { libIds: [], sourceIds: [], root: null, moviesDir: null, musicDir: null, uid: null, movieLib: null, musicLib: null };
 async function snapshot() { const r = await get(ADMIN + '/automation'); expect(r, 200, 'automation snapshot'); return r.json; }
 async function createSource(name, kind, config, target, enabled) {
-  const r = await post(ADMIN + '/sources', { name: name + ' ' + RUN, kind, config, target_library_id: target, enabled: enabled === true }); expect(r, 200, 'create source ' + name);
+  // This suite verifies the explicit download mode. Link-first delivery is covered by tests/v03.mjs.
+  const r = await post(ADMIN + '/sources', { name: name + ' ' + RUN, kind, config: { ...config, delivery: 'download' }, target_library_id: target, enabled: enabled === true }); expect(r, 200, 'create source ' + name);
   state.sourceIds.push(r.json.Source.Id); return r.json.Source;
 }
 async function poll(id) { const r = await post(ADMIN + '/sources/' + id + '/poll'); expect(r, 200, 'poll source'); return r.json; }
@@ -186,7 +187,7 @@ function ourJobs(snap) { return snap.Jobs.filter((j) => state.sourceIds.includes
 async function inventory() { const r = await get('/emby/Users/' + state.uid + '/Items?Recursive=true&Limit=1000&Fields=MediaSources'); expect(r, 200, 'inventory'); return r.json.Items; }
 
 async function run() {
-  console.log('Lumen v0.2 automation E2E against ' + BASE + ' (run ' + RUN + ')');
+  console.log('Lumen v0.3 automation E2E against ' + BASE + ' (run ' + RUN + ')');
   mockServer = http.createServer((req, res) => { handleMock(req, res).catch((err) => { try { sendJson(res, 500, { error: String(err && err.message || err) }); } catch (_) {} }); });
   await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
   MOCK = 'http://127.0.0.1:' + mockServer.address().port;

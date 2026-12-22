@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Lumen v0.2 live protocol E2E. Dependency-free (Node 20+). No credentials are needed: LAN-open is the product contract.
+// Lumen v0.3 live protocol E2E. Dependency-free (Node 20+). No credentials are needed: LAN-open is the product contract.
 // Usage: LUMEN_TEST_BASE=http://127.0.0.1:18096 LUMEN_TEST_MEDIA=/path/to/generated/media node tests/e2e.mjs
 // Fixtures: scripts/make_fixtures.py. The suite creates its own temporary libraries and removes only their index entries.
 import assert from 'node:assert/strict';
@@ -49,7 +49,7 @@ function pickItems() {
 }
 
 async function run() {
-  console.log('Lumen v0.2 protocol E2E against ' + BASE + ' (run ' + RUN + ')');
+  console.log('Lumen v0.3 protocol E2E against ' + BASE + ' (run ' + RUN + ')');
   for (const sub of ['Movies', 'TV', 'Music']) assert.ok(fs.existsSync(path.join(MEDIA, sub)), 'Missing fixture directory ' + path.join(MEDIA, sub) + '. Run scripts/make_fixtures.py.');
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-e2e-')); state.tempDirs.push(tempRoot);
   for (const sub of ['Movies', 'TV', 'Music']) fs.cpSync(path.join(MEDIA, sub), path.join(tempRoot, sub), { recursive: true });
@@ -87,9 +87,9 @@ async function run() {
     r = await get('/emby/Users/me'); expectStatus(r, 200, 'LAN access continues without a token'); assert.equal(r.json.Id, before.LocalUser.Id);
   });
 
-  await test('overview exposes v0.2 native probing, direct-only playback and LAN-open administration', async () => {
+  await test('overview exposes v0.3 native probing, direct-only playback and LAN-open administration', async () => {
     const r = await get('/lumen/admin/overview'); expectStatus(r, 200);
-    assert.match(r.json.Version, /^0\.2\./); assert.equal(r.json.Access.Mode, 'lan-open'); assert.equal(r.json.Access.LoginRequired, false); assert.equal(r.json.LocalUser.Name, before.LocalUser.Name);
+    assert.match(r.json.Version, /^0\.3\./); assert.equal(r.json.Access.Mode, 'lan-open'); assert.equal(r.json.Access.LoginRequired, false); assert.equal(r.json.LocalUser.Name, before.LocalUser.Name);
     assert.equal(r.json.Transcoding.Enabled, false); assert.equal(r.json.MetadataProbe.Native, true); assert.equal(r.json.MetadataProbe.Ffprobe, null);
     assert.ok(r.json.TotalItems >= before.TotalItems + 10); for (const k of ['Movie','Episode','Audio','Series','Season','MusicAlbum','MusicArtist']) assert.ok(r.json.ItemCounts[k] >= 1, 'missing type ' + k);
     const libs = (await get('/lumen/admin/libraries')).json; assert.ok(Array.isArray(libs)); for (const id of state.libIds) assert.ok(libs.some((l) => l.Id === id && Array.isArray(l.Paths) && l.LastScanAt > 0));
