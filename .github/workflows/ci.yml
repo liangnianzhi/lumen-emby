@@ -24,7 +24,7 @@ jobs:
       - run: cargo test --locked --lib
 
   integration:
-    name: Protocol + automation + links E2E (${{ matrix.shard }})
+    name: Protocol + automation + links + lifecycle E2E (${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -36,6 +36,8 @@ jobs:
             command: node tests/automation.mjs
           - shard: links
             command: node tests/v03.mjs
+          - shard: lifecycle
+            command: node tests/v04.mjs
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

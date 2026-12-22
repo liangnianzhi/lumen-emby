@@ -22,9 +22,10 @@ use tokio_util::io::ReaderStream;
 
 fn response_builder(status: StatusCode) -> axum::http::response::Builder { Response::builder().status(status) }
 
-async fn serve_direct(state: &AppState, item_id: &str, method: &Method, headers: &HeaderMap, attachment: bool) -> AppResult<Response> {
+pub(crate) async fn serve_direct(state: &AppState, item_id: &str, method: &Method, headers: &HeaderMap, attachment: bool) -> AppResult<Response> {
     let item = state.db.get_item(item_id)?.ok_or_else(|| AppError::NotFound("Item not found".into()))?;
     let media = item.media.as_ref().ok_or_else(|| AppError::NotFound("Item has no playable media".into()))?;
+    crate::lifecycle::note_access(state, &item);
     if let Some(link_id) = media.link_id.as_deref() { return serve_link_media(&state, &item, media, link_id, method, headers, attachment).await; }
     serve_media_file(&item, media, method, headers, attachment).await
 }
@@ -203,7 +204,7 @@ async fn image_response(image: &crate::models::ImageRef, headers: &HeaderMap, me
     builder.body(Body::from(data)).map_err(|e| AppError::internal(e.to_string()))
 }
 
-async fn serve_image(state: &AppState, id: &str, image_type: &str, index: i64, headers: &HeaderMap, method: &Method) -> AppResult<Response> {
+pub(crate) async fn serve_image(state: &AppState, id: &str, image_type: &str, index: i64, headers: &HeaderMap, method: &Method) -> AppResult<Response> {
     let item = state.db.get_item(id)?.ok_or_else(|| AppError::NotFound("Item not found".into()))?;
     let mut image = find_image(&item, image_type, index);
     if image.is_none() {
@@ -413,6 +414,7 @@ async fn playing_start(state: &AppState, ctx: &AuthCtx, body: &Value) -> AppResu
     s.last_activity_at = now_unix();
     s.play_state = merge_play_state(&fresh_play_state(), body);
     state.db.upsert_session(&s)?;
+    crate::lifecycle::started(state, &item_id);
     if let Some(pos) = json_i64(body, "PositionTicks").filter(|p| *p > 0) { let _ = state.db.update_playback_position(ctx.user_id(), &item_id, pos, runtime_of(&item))?; }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -429,6 +431,7 @@ async fn playing_progress(state: &AppState, ctx: &AuthCtx, body: &Value) -> AppR
     s.last_activity_at = now_unix();
     s.play_state = merge_play_state(&s.play_state, body);
     state.db.upsert_session(&s)?;
+    crate::lifecycle::progress(state, s.now_playing_item_id.as_deref());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -448,6 +451,7 @@ async fn playing_stopped(state: &AppState, ctx: &AuthCtx, body: &Value) -> AppRe
     s.last_activity_at = now_unix();
     s.play_state = fresh_play_state();
     state.db.upsert_session(&s)?;
+    crate::lifecycle::stopped(state, item_id.as_deref());
     Ok(StatusCode::NO_CONTENT)
 }
 

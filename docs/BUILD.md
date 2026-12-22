@@ -1,6 +1,6 @@
-# Lumen 构建指南（v0.3.0）
+# Lumen 构建指南（v0.4.0）
 
-Lumen v0.3 是单个 Rust 可执行文件：中文网页 HTML/CSS/JS（含独立的链接与目录面板模块）在编译时嵌入，SQLite 通过 bundled 特性编译，HTTPS 客户端使用 rustls。**运行和构建 Lumen 本体都不需要 FFmpeg、FFprobe、Node.js 或 Python。** 只有生成测试媒体素材时才另需 FFmpeg 与 Python 标准库。
+Lumen v0.4 是单个 Rust 可执行文件：中文网页 HTML/CSS/JS（含链接目录与 v0.4 观看后回收/音乐网关模块）在编译时嵌入，SQLite 通过 bundled 特性编译，HTTPS 客户端使用 rustls。**运行和构建 Lumen 本体都不需要 FFmpeg、FFprobe、Node.js 或 Python。** 只有生成测试媒体素材时才另需 FFmpeg 与 Python 标准库。
 
 ## 1. 前置条件
 
@@ -60,17 +60,17 @@ cargo build --release --locked
 
 ### GNU/UCRT（本次交付测量所用）
 
-本次 v0.3 的 Windows x64 release 由 x86_64-pc-windows-gnu 目标、使用 LLVM-MinGW UCRT 工具链构建。命令形状：
+本次 v0.4 的 Windows x64 release 由 x86_64-pc-windows-gnu 目标、使用 WinLibs MinGW-w64 GCC 16.2.0（POSIX 线程、SEH、UCRT）构建。该工具链是开发环境下载的临时编译器，不随仓库分发。命令形状：
 
 ~~~powershell
 cargo +stable-x86_64-pc-windows-gnu build --release --locked --target x86_64-pc-windows-gnu
 .\target\x86_64-pc-windows-gnu\release\lumen.exe
 ~~~
 
-关键是让 Cargo 找到该目标可用的链接器/编译器。本次环境把 llvm-mingw 的 bin 加入 PATH，并设置：
+关键是让 Cargo 找到该目标可用的链接器/编译器。本次环境把解压后的 mingw64/bin 放在 PATH 前部；若你的 Cargo 配置未自动找到交叉编译器，可显式设置：
 
 ~~~powershell
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'D:/path/to/llvm-mingw/bin/x86_64-w64-mingw32-gcc.exe'
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'D:/path/to/mingw64/bin/x86_64-w64-mingw32-gcc.exe'
 ~~~
 
 这里 D:/path/to 需替换成自己的实际目录；这不是 Lumen 的固定依赖，也不随仓库分发编译器。普通用户优先用 MSVC，不需要为了运行 Lumen 复现这套交叉工具链。GNU 与 MSVC 生成的 .exe 都是本机 Windows 可执行文件，不能把某个工具链的构建脚本路径当作跨平台保证。
@@ -87,7 +87,7 @@ Cargo.toml 中主要依赖：
 | roxmltree、zip、encoding_rs、url | XML 解析、ZIP 内 SRT、编码识别、URL 处理 |
 | serde / serde_json、log / env_logger 等 | DTO、配置与日志 |
 
-v0.3 延续无转码模块、无 ffmpeg/ffprobe 调用和外部进程探测；媒体信息、容器基础参数和内嵌字幕轨均由纯 Rust 读取。链接条目不做本地媒体探测或持久化缓存。tokio 的 process feature 仍可能出现在依赖特性列表里（通用依赖声明残留），但产品运行路径没有启动外部媒体进程；这不影响“无外部工具依赖”的实际行为。测试生成素材的 FFmpeg 调用位于独立的 scripts/make_fixtures.py，不在可执行文件中。
+v0.4 延续无转码模块、无 ffmpeg/ffprobe 调用和外部进程探测；Subsonic 与生命周期引擎均为进程内 Rust 模块，无 Go 或额外 sidecar；媒体信息、容器基础参数和内嵌字幕轨均由纯 Rust 读取。链接条目不做本地媒体探测或持久化缓存。tokio 的 process feature 仍可能出现在依赖特性列表里（通用依赖声明残留），但产品运行路径没有启动外部媒体进程；这不影响“无外部工具依赖”的实际行为。测试生成素材的 FFmpeg 调用位于独立的 scripts/make_fixtures.py，不在可执行文件中。
 
 release profile：
 
@@ -102,7 +102,7 @@ debug = false
 incremental = false
 ~~~
 
-目标是体积优先：opt-level z、全 LTO、单代码单元、panic abort、剥离符号。代价是 release 编译较慢、二进制行为与调试构建在 panic 策略上不同。本次 v0.3 本地 release（--locked）构建完成耗时 29.42 秒（已有依赖缓存，仅作参考），产物 **4,609,024 字节 = 4.396 MiB**；最终库和 release 构建均无编译 warning。此次 72 项自动化测试运行在最终源码的 debug 二进制上；release 独立确认了启动扫描 10 项、健康检查、管理概览与空载资源测量，没有声称对 release 重跑了全部协议测试。没有把 cargo fmt/clippy 作为门槛，也不虚称运行过它们。
+目标是体积优先：opt-level z、全 LTO、单代码单元、panic abort、剥离符号。代价是 release 编译较慢、二进制行为与调试构建在 panic 策略上不同。本次 v0.4 最终本地 release（--locked）在修复权限撤回后重新构建完成耗时 32.00 秒（已有依赖缓存，仅作参考），产物 **4,790,272 字节 = 4.568 MiB**，SHA-256 dc8c2061f673fb881820938bc5956e0f85574b8e6b39414d20be65a3172b5d97；最终库和 release 构建均无编译 warning。97 项自动化测试运行在最终源码的 debug 二进制上；release 独立确认了启动扫描 10 项、健康检查、v0.4 管理默认值与空载资源测量，没有声称对 release 重跑了全部协议测试。自动化组合长跑偶发超时见测试指南。没有把 cargo fmt/clippy 作为门槛，也不虚称运行过它们。
 
 ## 6. 测试素材与本地运行
 
@@ -155,7 +155,7 @@ Windows PowerShell 用 <code>$env:LUMEN_BIND = '127.0.0.1:18096'</code> 等设�
 | 首次编译很慢或 target 很大 | reqwest/rustls/axum 等依赖首次编译较慢，debug 产物较大属正常；交付只需 release 单文件，target 不提交 |
 | 运行时出现乱码 | Windows 终端建议 UTF-8；网页本身声明 UTF-8 且仅中文。日志中文编码取决于终端 |
 | 局域网其他设备打不开 | 确认绑定不是仅 127.0.0.1、服务器防火墙允许私有网络入站、访问的是服务器局域网 IP；不要做公网端口映射 |
-| 播放无画面/不支持 | v0.3 不转码，浏览器须原生支持该编码/容器；MP4 H.264/AAC 已实测，其他格式用支持它的客户端直连或先自行转成兼容文件 |
-| 想启用旧转码变量 | v0.3 没有该功能，设置 LUMEN_FFMPEG 等不会生效；不要混用 v0.1 文档 |
+| 播放无画面/不支持 | v0.4 不转码，浏览器须原生支持该编码/容器；MP4 H.264/AAC 已实测，其他格式用支持它的客户端直连或先自行转成兼容文件 |
+| 想启用旧转码变量 | v0.4 没有该功能，设置 LUMEN_FFMPEG 等不会生效；不要混用 v0.1 文档 |
 
 构建完成后的运行验证、测量复现见 [TESTING.md](TESTING.md) 与 [MEASUREMENTS.md](MEASUREMENTS.md)。

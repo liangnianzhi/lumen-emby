@@ -1,6 +1,6 @@
-# Emby 协议兼容性说明（v0.3.0）
+# 协议与兼容性说明（v0.4.0，Emby + Subsonic）
 
-Lumen 用 Rust 从零实现面向自用浏览、直接播放与媒体自动化的 Emby 风格 HTTP API。本页说明当前**实际实现范围**，不是 Emby 官方认证，也不代表每款商业客户端已逐一实测。v0.1 的转码、HLS、登录后台已删除；v0.2 的密码/用户管理界面也不再由网页或路由暴露。实现见 [lib.rs](../src/lib.rs)、[media.rs](../src/media.rs)；历史调研在 docs/research，仅作背景。
+Lumen 用 Rust 从零实现面向自用浏览、直接播放与媒体自动化的 Emby 风格 HTTP API。本页说明当前**实际实现范围**，不是 Emby 官方认证，也不代表每款商业客户端已逐一实测。v0.1 的转码、HLS、登录后台已删除；v0.2 的密码/用户管理界面也不再由网页或路由暴露。实现见 [lib.rs](../src/lib.rs)、[media.rs](../src/media.rs)；历史调研在 docs/research，仅作背景。v0.4 另在同一进程新增 [Subsonic/OpenSubsonic 音乐网关](SUBSONIC.md)，使用独立的 /rest 路由与凭据；它不是 Emby 的一部分，也不消耗 Emby 的 LAN-open 免登录。
 
 ## 1. 访问模型与路径
 
@@ -73,9 +73,11 @@ v0.3 TMDB 链接元数据只存图片远端 URL 与稳定标签。对应图片�
 
 POST /sessions/playing、/sessions/playing/progress、/sessions/playing/stopped、/sessions/playing/ping 接受 ItemId、MediaSourceId、SessionId/PlaySessionId、PositionTicks、IsPaused、IsMuted、PlayMethod 等常用字段。持久化播放位置、已播状态、用户数据与会话；刷新网页或第三方客户端重新查询能读到。不实现远程控制其他客户端、离线同步下载或公网会话管理。
 
-## 3. 条目来源与 v0.3 链接优先模型
+**v0.4 生命周期观测**：播放/进度等活动的 emby 会话仍按原语义保存；播放事件及实际媒体字节 GET/Range 会更新内部生命周期租约，在具体会话之外记录受管资源的所有权。`Sessions/Playing` 与媒体访问提供活跃信息，`Sessions/Playing/Stopped` 进入停止宽限；缺少 Stopped 的客户端由空闲阈值覆盖。停止通知与查看记录不等于立即删除，也不递归删除任意本地影片；默认下载/字幕回收关闭。该行为见 [LIFECYCLE.md](LIFECYCLE.md)，Subsonic scrobble 与原始音频访问的对应关系见 [SUBSONIC.md](SUBSONIC.md)。
 
-v0.3 新增的是 Lumen 内部来源语义，不是 Emby 标准中的官方 link 协议。客户端仍通过同一 Items/Images/PlaybackInfo/Sessions 读取。内部区分：
+## 3. 条目来源与链接优先模型
+
+链接优先语义自 v0.3 引入，v0.4 沿用；新增的是可选生命周期账本与音乐协议。它是 Lumen 内部来源语义，不是 Emby 标准中的官方 link 协议。客户端仍通过同一 Items/Images/PlaybackInfo/Sessions 读取。内部区分：
 
 | 机制 | 媒体与图片持久化 | 能提供的信息 |
 | --- | --- | --- |
@@ -95,7 +97,7 @@ v0.3 新增的是 Lumen 内部来源语义，不是 Emby 标准中的官方 link
 - **本地外挂字幕**：扫描同目录命名/语言，出现在 MediaStreams（Type=Subtitle，外挂交付 URL），经字幕路由转 WebVTT；SRT→VTT 与 StartPositionTicks 参数已有协议测试。
 - **本地内嵌文本字幕探测**：纯 Rust 只读容器轨表，识别 MP4 系列与 Matroska/WebM 的常见文本及部分位图字幕标识，通告 Codec、Language、Title、Default/Forced（可读时）、IsExternal=false 等。检测到中文内嵌后自动匹配认为已有中文，跳过字幕站请求。**通告内嵌轨不等于 Lumen 会抽取/烧录/提供额外外挂下载**；第三方客户端能否显示或选择取决于它对该原始文件/容器的能力。远程链接未下载内容，不会通告未观察到的内嵌轨。
 - **外挂文本自动化**：OpenSubtitles REST 或 Assrt；只接受通过时间轴校验的文本 SRT（支持常见编码解码、ZIP 常用 deflate 内存解包）。RAR/7z、ASS/SSA/WebVTT 等不从压缩包冒充 SRT；不抽 PGS/VobSub/位图，不自动改帧率或简繁转换；任务失败/未找到/限流退避在管理 API 可见。两提供方仅本地协议 mock 验证，未用真实账号验收。
-- **保存位置与通告**：显式下载入库尽量保存到视频同目录的主文件名.zh-Hans.srt 或 .zh-Hant.srt，再重扫库；失败清理 .part，不覆盖已有同名。远程链接没有本地视频目录，文本保存到 LUMEN_DATA_DIR/subtitles/{ItemId}.{语言}.srt，只增量更新该条目 media.subtitles，设置轨道索引/title/default 后 upsert 该条目，不扫描全库；随后 Emby 字幕路由与 MediaStreams 可通告它。删链接/库不承诺自动清理已保存小 SRT；文件被删后可手动重新排队。只持久化字幕文本是有意的最小落盘，不是缓存影片。
+- **保存位置与通告**：显式下载入库尽量保存到视频同目录的主文件名.zh-Hans.srt 或 .zh-Hant.srt，再重扫库；失败清理 .part，不覆盖已有同名。远程链接没有本地视频目录，文本保存到 LUMEN_DATA_DIR/subtitles/{ItemId}.{语言}.srt，只增量更新该条目 media.subtitles，设置轨道索引/title/default 后 upsert 该条目，不扫描全库；随后 Emby 字幕路由与 MediaStreams 可通告它。新保存的受管字幕在 v0.4 开启回收并到期时可解除轨与标记任务，见生命周期指南。删链接/库不承诺自动清理已保存小 SRT；文件被删后可手动重新排队。只持久化字幕文本是有意的最小落盘，不是缓存影片。
 
 ## 5. 自定义管理 API（非 Emby 标准）
 
@@ -107,7 +109,7 @@ v0.3 新增的是 Lumen 内部来源语义，不是 Emby 标准中的官方 link
 | GET/POST | /libraries | 列表 / 创建 {name,collection_type,paths}；movies/tvshows/music 或 mixed。mixed 不接受 paths，普通库必须非空有效目录；创建普通库后异步首次扫描。 |
 | PUT/PATCH/DELETE | /libraries/{id} | 改名或普通库改 paths（类型不可改）；mixed paths 清空不扫描；删除只清索引不删真实文件；普通库变更触发扫描。 |
 | POST | /libraries/{id}/scan | 普通库按需扫描（扫描互斥），返回扫描统计；mixed 无需本地扫描，网页隐藏按钮。 |
-| GET | /automation | Sources 脱敏投影、Jobs 脱敏投影、Subtitles、Settings（只写凭据配置布尔）、Counts、Links、Catalog。 |
+| GET | /automation | Sources/Jobs/Subtitles 脱敏投影、Settings（凭据配置状态/布尔，不含秘密；含回收与音乐网关布尔）、Counts、Links、Catalog、Lifecycle（Policy/Totals/Leases/Resources）。 |
 | POST | /sources | {name,kind,config,target_library_id,enabled?}；kind=rss、atom、url、telegram、cloud115、tmdb。非 tmdb 必须绑定存在库。返回 {Source}。默认 link，仅 config.delivery=download 才显式下载；tmdb 只写目录缓存。enabled=true 时立即触发异步轮询。 |
 | PUT/PATCH/DELETE | /sources/{id} | 合并更新名称/enabled/target_library_id/config；kind 不可改；密钥空字符串保持旧值，其他键按合并规则，url/feed 的 title 可显式 null 清除。配置变化清 cursor/last_error；返回 {Source} 或删除 204。 |
 | POST | /sources/{id}/poll | 等待该来源本轮结果（每来源独立互斥），{Ok,Discovered,Queued,Linked,Skipped,Partial,Warnings} 或 {Ok:false,Error}（脱敏）；tmdb 返回入目录计数。 |
@@ -115,6 +117,7 @@ v0.3 新增的是 Lumen 内部来源语义，不是 Emby 标准中的官方 link
 | DELETE | /links/{ItemId} | 仅删 origin=link 的虚拟条目、内部引用与其用户数据；不存在或非链接 404。不删除外部真实文件、STRM 原文件或下载入库条目。 |
 | DELETE | /catalog | 清空 TMDB 缓存条目，返回 {Removed}；订阅与设置保留。 |
 | POST | /subtitles/scan；/:id/retry；DELETE /:id | 手动按 provider 排队缺中文的条目；重排 failed/not_found，已保存文件缺失的 completed 也可重排；非 queued/working 可删，活动 409。 |
-| PUT | /settings | 局部更新字幕凭据/基础地址、auto_subtitles、TMDB Key/locale/base、clear_opensubtitles/clear_assrt/clear_tmdb 等；返回 automation 快照，不回显密钥。 |
+| PUT | /settings | 局部更新字幕/DB/TMDB 配置、Subsonic enabled/username/password 或 clear_subsonic 以及 lifecycle_enabled/reclaim_downloads/reclaim_subtitles/grace_secs/idle_secs（范围 0–604800）；返回 automation 快照，不回显密钥。字段名以 [LIFECYCLE.md](LIFECYCLE.md) 和 [SUBSONIC.md](SUBSONIC.md) 为准；非法字段值原子拒绝，不留下部分设置。 |
+| POST | /lifecycle/sweep | 管理员立即运行同一回收检查，返回 Reclaimed/BytesSaved/Errors；不会提前回收未到期的资源。 |
 
 补充契约：Telegram bot_token、115 access_token 不出现在 Sources.Config；ConfiguredSecrets 只列哪些键已配置。任务 URL 对 Telegram 掩码、115 快照固定隐藏临时签名；管理快照不返回字幕密码/Key/TMDB Key。设置中的空值：显式空 os_username/base 可清除，空密钥/密码保留旧值。更换 os/assrt/tmdb API 基础地址会先撤销该服务旧凭据，需同请求或以后重新提供，防止自动把旧凭据发往新主机。这是 LAN 无登录下的防误用机制，但不能替代可信网络隔离。

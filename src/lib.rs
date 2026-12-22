@@ -10,6 +10,7 @@ pub mod dto;
 pub mod embedded;
 pub mod error;
 pub mod items;
+pub mod lifecycle;
 pub mod links;
 pub mod media;
 pub mod models;
@@ -18,6 +19,7 @@ pub mod params;
 pub mod probe;
 pub mod scanner;
 pub mod state;
+pub mod subsonic;
 pub mod timeutil;
 pub mod util;
 pub mod web;
@@ -47,7 +49,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/lumen/admin/subtitles/scan", post(automation::api::scan_subtitles))
         .route("/lumen/admin/subtitles/:id/retry", post(automation::api::retry_subtitle))
         .route("/lumen/admin/subtitles/:id", delete(automation::api::delete_subtitle))
-        .route("/lumen/admin/settings", put(automation::api::update_settings));
+        .route("/lumen/admin/settings", put(automation::api::update_settings))
+        .route("/lumen/admin/lifecycle/sweep", post(automation::api::lifecycle_sweep));
 
     let app = Router::new()
         // Embedded web console
@@ -57,6 +60,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/web/app.css", get(web::css))
         .route("/web/app.js", get(web::js))
         .route("/web/admin-v03.js", get(web::admin_js))
+        .route("/web/admin-v04.js", get(web::admin_v04_js))
         .route("/web/manifest.json", get(web::manifest))
         .route("/favicon.ico", get(web::favicon))
         // System and authentication
@@ -122,11 +126,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .fallback(web::not_found)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), auth::auth_middleware))
-        .with_state(state);
+        .with_state(state.clone());
     // Normalization must run BEFORE routing. A layer installed directly on `app`
     // would only see requests after axum selected a route/fallback, so mixed-case
     // or /emby-prefixed paths would 404 before this middleware ever ran.
     Router::new()
         .fallback_service(app)
+        // Subsonic authenticates its own /rest requests with Subsonic parameters, not Emby tokens.
+        .merge(crate::subsonic::router(state))
         .layer(middleware::from_fn(auth::normalize_path))
 }

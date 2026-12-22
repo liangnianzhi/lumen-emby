@@ -61,7 +61,16 @@ fn settings_view(state: &Arc<AppState>) -> Value {
         "TmdbLanguage": if get("tmdb_language").is_empty() { "zh-CN".to_string() } else { get("tmdb_language") },
         "TmdbRegion": get("tmdb_region"),
         "TmdbApiBase": get("tmdb_api_base"),
-        "TmdbImageBase": get("tmdb_image_base")
+        "TmdbImageBase": get("tmdb_image_base"),
+        "LifecycleEnabled": get("lifecycle_enabled") != "0",
+        "LifecycleReclaimDownloads": get("lifecycle_reclaim_downloads") == "1",
+        "LifecycleReclaimSubtitles": get("lifecycle_reclaim_subtitles") == "1",
+        "LifecycleGraceSeconds": get("lifecycle_grace_secs").parse::<i64>().unwrap_or(1800),
+        "LifecycleIdleSeconds": get("lifecycle_idle_secs").parse::<i64>().unwrap_or(7200),
+        // Credentials are write-only: report whether access is available, never echo secret material.
+        "SubsonicEnabled": get("subsonic_enabled") == "1",
+        "SubsonicUsername": if get("subsonic_username").trim().is_empty() { state.config.local_user_name.clone() } else { get("subsonic_username") },
+        "SubsonicPasswordConfigured": !get("subsonic_password").is_empty()
     })
 }
 
@@ -74,6 +83,7 @@ fn automation_view(state: &Arc<AppState>) -> AppResult<Value> {
         "Links": crate::links::links_overview(&state.db, 150)?,
         "Catalog": crate::catalog::list_entries(&state.db, 200)?,
         "LinkCounts": crate::links::link_counts(&state.db)?,
+        "Lifecycle": crate::lifecycle::overview(state)?,
         "Counts": automation_counts(&state.db)?
     }))
 }
@@ -240,6 +250,21 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     let clear_os = json_bool(&value, "clear_opensubtitles").unwrap_or(false);
     let clear_assrt = json_bool(&value, "clear_assrt").unwrap_or(false);
     let clear_tmdb = json_bool(&value, "clear_tmdb").unwrap_or(false);
+    // Validate every lifecycle value before writing anything, keeping settings updates atomic.
+    let mut lifecycle_bools: Vec<(&str, bool)> = Vec::new();
+    for key in ["lifecycle_enabled", "lifecycle_reclaim_downloads", "lifecycle_reclaim_subtitles"] {
+        if let Some(v) = json_bool(&value, key) { lifecycle_bools.push((key, v)); }
+    }
+    let mut lifecycle_ints: Vec<(&str, i64)> = Vec::new();
+    for key in ["lifecycle_grace_secs", "lifecycle_idle_secs"] {
+        if let Some(v) = json_get_ci(&value, key) {
+            let Some(n) = v.as_i64() else { return Err(AppError::BadRequest("回收等待时间必须是整数秒".into())); };
+            if !(0..=604_800).contains(&n) { return Err(AppError::BadRequest("回收等待时间必须在 0 到 604800 秒之间".into())); }
+            lifecycle_ints.push((key, n));
+        }
+    }
+    if let Some(Value::String(role)) = json_get_ci(&value, "subsonic_username") { if role.chars().count() > 128 || role.chars().any(|c| c.is_control()) { return Err(AppError::BadRequest("Subsonic 用户名格式无效".into())); } }
+    if let Some(Value::String(password)) = json_get_ci(&value, "subsonic_password") { if password.chars().count() > 256 || password.chars().any(|c| c.is_control()) { return Err(AppError::BadRequest("Subsonic 密码格式无效".into())); } }
     // Validate all origin overrides before mutating any stored setting, so a bad request cannot leave half a configuration.
     let parse_base = |field: &str| -> AppResult<Option<String>> {
         match raw_string(field) {
@@ -300,5 +325,20 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     if let Some(auto) = json_bool(&value, "auto_subtitles") { db.set_setting("auto_subtitles", if auto { "1" } else { "0" })?; }
     if let Some(v) = &tmdb_key { db.set_setting("tmdb_api_key", v)?; }
     for (key, v) in tmdb_locale { if let Some(v) = v { db.set_setting(key, &v)?; } else { delete_keys(&[key])?; } }
+    for (key, v) in lifecycle_bools { db.set_setting(key, if v { "1" } else { "0" })?; }
+    for (key, v) in lifecycle_ints { db.set_setting(key, &v.to_string())?; }
+    // Optional built-in Subsonic music gateway. Credentials are write-only, like other integrations.
+    if let Some(enabled) = json_bool(&value, "subsonic_enabled") { db.set_setting("subsonic_enabled", if enabled { "1" } else { "0" })?; }
+    if let Some(Value::String(username)) = json_get_ci(&value, "subsonic_username") { let v = username.trim(); if v.is_empty() { delete_keys(&["subsonic_username"])?; } else { db.set_setting("subsonic_username", v)?; } }
+    if let Some(Value::String(password)) = json_get_ci(&value, "subsonic_password") { if !password.is_empty() { db.set_setting("subsonic_password", password)?; } }
+    if json_bool(&value, "clear_subsonic").unwrap_or(false) { delete_keys(&["subsonic_password", "subsonic_username"])?; }
+    crate::lifecycle::refresh_policy(&state)?;
     Ok(Json(automation_view(&state)?))
+}
+
+/// POST /lumen/admin/lifecycle/sweep — manual, admin-only trigger for the same cooperative sweeper.
+pub async fn lifecycle_sweep(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    let r = crate::lifecycle::sweep(&state).await;
+    Ok(Json(json!({"Reclaimed": r.reclaimed, "BytesSaved": r.bytes, "Errors": r.errors, "Lifecycle": crate::lifecycle::overview(&state)?})))
 }

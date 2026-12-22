@@ -304,6 +304,8 @@ pub fn spawn_worker(state: Arc<AppState>) {
             poll_due_sources(&state).await;
             if let Err(e) = download::process_next(&state).await { log::warn!("download worker: {e}"); }
             if let Err(e) = subtitles::process_next(&state).await { log::warn!("subtitle worker: {e}"); }
+            let reclaimed = crate::lifecycle::sweep(&state).await;
+            for warning in reclaimed.errors { log::warn!("lifecycle sweep: {warning}"); }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });

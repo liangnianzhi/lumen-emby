@@ -1,153 +1,115 @@
-# Lumen v0.3 测试指南
+# Lumen v0.4.0 验证指南
 
-本页只记录本次交付实际执行过的测试与复现方法。没有实跑的内容会明确标注为未验证，尤其是 GitHub Actions、真实第三方服务账号和真实 Emby 商业客户端。
+验证日期：2026-12-22。最终交付源码的本地结果：**54 个库内单元测试 + 16 项核心协议 + 8 项自动化 + 8 项 v0.3 链接/目录回归 + 11 项 v0.4 生命周期/音乐 = 97 项通过**。这里的“项”是各脚本打印的顶层用例计数，不是总断言数或代码覆盖率。最终自动化套件串行运行时曾 7/8，隔离重跑 8/8；release 仅做独立启动/默认值/空载测量，未在 release 上重跑 97 项。GitHub Actions 没有实际运行证据。
 
-## 1. 最终验证结果
+## 1. 测试组成
 
-环境：Windows x64，Rust stable GNU 目标，最终 v0.3.0 源码编译的 debug 二进制（已内嵌最新中文前端与管理模块）。运行在 <code>http://127.0.0.1:18096</code>、数据目录为专用测试目录；没有 FFmpeg/FFprobe 运行时进程。
+| 套件 | 命令 | 最终本地结果 | 重点 |
+| --- | --- | ---: | --- |
+| Rust 库单元/协议测试 | <code>cargo test --locked --lib --target x86_64-pc-windows-gnu</code> | **54 passed, 0 failed** | 探测/媒体/Subsonic 模块认证、Range/XML/JSON、生命周期；最终约 7.08 秒 |
+| Emby 核心协议 | <code>node tests/e2e.mjs</code> | **16 passed, 0 failed** | 浏览、图片、播放/进度、兼容路由、Dtos 等既有功能 |
+| 自动化 | <code>node tests/automation.mjs</code> | **8 passed, 0 failed**（隔离重跑） | RSS/Atom、Telegram、115、下载原子性、OpenSubtitles/Assrt、自动字幕；不需真实账号 |
+| 链接/目录回归 | <code>node tests/v03.mjs</code> | **8 passed, 0 failed** | 未设可选嵌入目录时链接优先、STRM/外链图、TMDB mock 元数据、字幕豁免与按需队列 |
+| 生命周期 + 音乐网关 | <code>node tests/v04.mjs</code> | **11 passed, 0 failed** | Subsonic 认证/Range/统计、显式下载登记、播放保护/回收、权限撤回、空闲回收 |
+| 合计 | 两层测试，库内单测一次 | **97 passed** | 本地隔离环境，非跨平台或真实互联网验收 |
 
-| 套件 | 结果 |
-| --- | --- |
-| <code>cargo test --locked --lib --target x86_64-pc-windows-gnu</code> | **39 passed, 0 failed**，约 7.85 秒 |
-| <code>tests/e2e.mjs</code> 核心 Emby 协议 | **16 passed, 0 failed** |
-| <code>tests/automation.mjs</code> 本地 mock 自动化 | **8 passed, 0 failed** |
-| <code>tests/v03.mjs</code> 链接/TMDB/字幕，含可选内嵌样本 | **9 passed, 0 failed**（没有可选嵌入素材时为 8 项，对应 CI links 分片） |
-| 合计 | **72 项通过 / 0 失败** |
+GNU/MSVC 工具链按 [BUILD.md](BUILD.md) 准备。库测试也可在普通 MSVC 环境运行 <code>cargo test --locked --lib</code>；本表数字来自最终 Windows GNU debug。Node 20+ 仅用内置模块，Python 与 FFmpeg 仅开发 fixture 生成/可选探测素材。最终收尾时开发工具链与夹具缓存被清理以节省磁盘；测试脚本和生成器仍保留在仓库，重新运行需按构建指南恢复相应开发工具，它们不是运行 Lumen 的依赖。
 
-最终 release 构建 29.42 秒、0 warning，产物 4,609,024 字节；独立启动验证健康检查、v0.3.0 管理概览、10 项启动扫描和空载占用。**72 项协议/自动化测试是在最终 debug 二进制执行；没有声称 release 重跑了全部套件。** GitHub Actions 仍只是配置，未观察到远程成功；跨平台编译仅在本地 Windows 验证，Linux/macOS 是待 CI 证明的构建目标。
+## 2. 测试实例与数据目录
 
-真实 headless 浏览器冒烟也执行过（详见第 5 节），使用内嵌前端和真实后端，不是 JavaScript 单元模拟。
-
-## 2. 运行要求
-
-- 构建：Rust/Cargo 与链接器，见 [BUILD.md](BUILD.md)。
-- 测试运行器：Node.js 20+（本次 Node v24.22.3），仅用内置 fetch/http/assert/fs 等，无需 npm install。浏览器测试不是 Node 套件的一部分；CI 安装 Node 22。
-- 测试素材：默认读 <code>fixtures/generated/media</code>（可用环境变量改）。仓库不提交生成媒体；本地开发时生成到被忽略的目录。
-- **每个套件建议用全新空数据目录与独立服务进程**。核心协议套件断言精确库/条目数、Resume/NextUp 关系；自动化套件会创建并清理临时库、来源、任务与字幕；v03 会建若干临时库。使用生产库或混合并发测试可能造成误清理/断言失败。即使是自动化也能通过时，隔离运行更可重复。
-- 自动化与 v03 使用本地 Node mock 上游，不需要真实凭据、不外网访问第三方服务。未用真实 115/Telegram/OpenSubtitles/Assrt/TMDB 账号验收，因此 mock 通过不保证服务条款、额度或当前真实响应永远不变。
-
-### 测试素材生成（仅开发）
-
-<code>python3 scripts/make_fixtures.py --out fixtures/generated/media --ffmpeg ffmpeg</code> 用 Python 标准库和开发机 FFmpeg 生成合成 H.264/AAC MP4、HLS 已不再需要、MP3、JPEG、NFO、SRT 等固定素材。脚本拒绝覆盖已存在目录，确实要重建时加 <code>--force</code>。本次最终版本已实际运行脚本生成成功；本地运行 <code>--out .devtools/generated-check</code>。FFmpeg 只属于素材生成，不在 Lumen 本体、release 运行路径或任何测试断言的服务进程里。
-
-可选内嵌字幕样本：准备带有中文文本字幕轨的 MKV 与 MP4/WebM，并设置 <code>LUMEN_TEST_EMBEDDED_DIR</code> 指向包含它们的目录。本次用 <code>.devtools/embedded-check</code> 下 <code>with-embedded.mkv</code>、<code>with-embedded.mp4</code>、<code>with-embedded.webm</code>；日志实际识别 MKV <code>codec=subrip lang=chi title=简体中文</code>、MP4 <code>codec=mov_text lang=chi title=null</code>。这些是本地临时素材，不推仓库；CI links 分片未设置该变量，所以预期 8 项。
-
-## 3. 启动一个测试实例
-
-PowerShell（本次 Windows 直接跑 debug；不同数据目录可另起实例/端口）：
+四个 Node 脚本是**外部测试客户端**，连接已经启动的 Lumen，不自行管理进程。已用环境：
 
 ~~~powershell
+# 启动 Lumen 的终端；每次换一个不存在或已清空的数据目录
+Remove-Item Env:LUMEN_MOVIES,Env:LUMEN_TVSHOWS,Env:LUMEN_MUSIC,Env:LUMEN_SEED_LIBRARIES -ErrorAction SilentlyContinue
 $env:LUMEN_BIND = '127.0.0.1:18096'
-$env:LUMEN_DATA_DIR = 'C:/Users/you/lumen-test/fresh-v030'
+$env:LUMEN_DATA_DIR = 'C:/Temp/lumen-e2e-fresh'
 $env:LUMEN_LOCAL_USER = '客厅'
 $env:LUMEN_AUTOMATION_POLL_SECS = '5'
-$env:LUMEN_RATE_LIMIT_BACKOFF_SECS = '1'
-$env:LUMEN_ASSRT_MIN_INTERVAL_MS = '50'
-$env:LUMEN_DOWNLOAD_IDLE_SECS = '3'
-$env:LUMEN_DOWNLOAD_TIMEOUT_SECS = '30'
+$env:RATE_LIMIT_BACKOFF_SECS = '1'
+$env:ASSRT_MIN_INTERVAL_MS = '50'
+$env:DOWNLOAD_IDLE_SECS = '3'
+$env:DOWNLOAD_TIMEOUT_SECS = '30'
 $env:RUST_LOG = 'info'
-.\target\x86_64-pc-windows-gnu\debug\lumen.exe
+& .\target\debug\lumen.exe
 ~~~
 
-默认值更保守（60 秒轮询、3.1 秒 Assrt 间隔、空闲 30 秒、总 6 小时）；上表缩短等待只为自动化测试提速，均是受支持的环境变量。不需要也不能再设置 FFmpeg/FFprobe 路径。Windows 正在运行的 exe 会被锁定，修改代码后先 Ctrl+C 停止再构建重启，不能误以为旧进程已有新功能；用 <code>/health</code>、管理概览版本和启动 banner 核对。
+短超时仅用于测试，不是生产推荐；生产默认见 README。Node 客户端环境：
 
-Linux 示例把环境改成 export，运行 <code>./target/debug/lumen</code> 即可；跨平台实跑未在本次确认。
-
-## 4. 执行各套件
-
-以下 Node 路径按本机安装修改，工作目录为仓库根：
-
-~~~bash
-LUMEN_TEST_BASE=http://127.0.0.1:18096 LUMEN_TEST_MEDIA=/absolute/path/to/media node tests/e2e.mjs
-LUMEN_TEST_BASE=http://127.0.0.1:18096 LUMEN_TEST_MEDIA=/absolute/path/to/media node tests/automation.mjs
-LUMEN_TEST_BASE=http://127.0.0.1:18096 LUMEN_TEST_MEDIA=/absolute/path/to/media node tests/v03.mjs
+~~~powershell
+$env:LUMEN_TEST_BASE = 'http://127.0.0.1:18096'
+$env:LUMEN_TEST_MEDIA = 'C:/Temp/lumen-v04-media'
+& '<node.exe 完整路径>' tests/v04.mjs
 ~~~
 
-本地 Windows 使用 bundled Node 可执行完整路径；媒体参数本次为 <code>C:/Users/123/Desktop/Github/.devtools/e2e/media</code>。可选内嵌样本再加 <code>LUMEN_TEST_EMBEDDED_DIR=C:/.../.devtools/embedded-check</code>。各脚本在自己的 finally 清理创建的库/来源/任务/临时文件；测试异常中断仍可能留记录，应换新数据目录而不是手工在生产库清理。
+默认 BASE 是 http://127.0.0.1:18096，媒体默认 <code>fixtures/generated/media</code>。若使用自定义素材，先 <code>python scripts/make_fixtures.py --out C:/Temp/lumen-v04-media --ffmpeg &lt;ffmpeg.exe 路径&gt;</code>，再把同一媒体根传给 LUMEN_TEST_MEDIA。最终素材生成和自动测试实际用了开发机临时目录 C:/Users/123/AppData/Local/Temp/lumen-v04-media，未打包进可控交付物；脚本可重生成。不要将含测试暂停状态的实例当生产服务。
 
-### 4.1 <code>tests/e2e.mjs</code> — 16 项核心协议
+**每个套件使用干净数据目录，或停止实例后删除该数据目录再启动。** 核心库测试断言库/条目精确数量，继承种子库变量会额外写入索引造成 <code>4 !== 2</code> 或 NextUp 额外结果；最终首轮曾因此失败，清除继承变量并使用新建空数据目录后通过。这是测试环境隔离问题，不是剪辑/扫描产品 bug；v04 测试结束 finally 清理自己创建的库/源，但建议仍用专属临时数据，避免把它的策略、假账号或测试状态当默认。是否在另一个端口实例上执行不要并发共用同一数据目录。
 
-1. LAN-open 公共系统端点与本地身份免登录。
-2. 兼容登录接口接受凭据并签发真实 Emby 令牌，但不强制 LAN 访问鉴权。
-3. 管理概览暴露 v0.3.0、原生探测、direct-only、LAN-open。
-4. 内嵌网页只含中文且无登录表单。
-5. Views、递归库存与 NFO 元数据使用 Emby 风格信封。
-6. 纯 Rust 探针返回容器真实参数（不调用 FFmpeg/FFprobe）。
-7. 过滤、搜索、排序、分页。
-8. 剧集别名返回季、排序后的集与 NextUp。
-9. 图像返回真实 JPEG、ETag/304 与剧集/音频封面回退。
-10. 直连查询参数播放、Range 206、HEAD、304、Download、音频 Range。
-11. 外挂字幕转换 WebVTT、StartPositionTicks 偏移与转换长度。
-12. PlaybackInfo direct-only，无 TranscodingUrl/HLS（旧转码与 master.m3u8 已移除）。
-13. 收藏、已播标记、评分对本地用户持久化。
-14. 播放中签到 Progress/Pause/Stopped 持久化，Resume 与临近结尾自动已播。
-15. 已播一集后 NextUp 推进；显式 UserData 标志/位置往返。
-16. 库 CRUD 校验路径，扫描复制文件，删除只清索引不删源文件。
+## 3. 各层验证范围
 
-套件不启动外部媒体工具；合成 MP4 的时长/NFO 元数据以测试期待为准。该套件只依赖公开 LAN 开发接口，不覆盖转码、登录后台或旧版本用户管理界面（这些已移除）。
+### Rust 库：54 项
 
-### 4.2 <code>tests/automation.mjs</code> — 8 项自动化
+覆盖原生探测（包括 MP4/MOV/Matroska/WebM 等盒结构、内嵌字幕轨通告）、条目 DTO/协议、Subsonic XML/JSON 序列化与认证工具、生命周期 pure policy/path 语义等。src/subsonic.rs 的 13 项是模块单测；另外有集成脚本真正走 HTTP。单测不是 FFmpeg 真解码、数据库并发或全文件格式穷举。v0.4 版本代码最终 debug 构建 **0 warnings**；release 重新构建也是 0 warnings。
 
-测试内起随机端口的 Node HTTP mock，真实后端 worker 与 API 参与，覆盖：
+### tests/e2e.mjs：16 项
 
-1. 设置 write-only：空密钥保持、显式空用户名/base 清除、更换 base 撤销旧凭据。
-2. RSS/Atom：合法根元素、enclosure、磁力忽略、MIME 推扩展、重复轮询幂等、HTML 伪装 feed 拒绝。
-3. Telegram：getUpdates/getFile/file 下载，坏附件逐条隔离并推进 cursor；错误描述回显 token 时脱敏。
-4. 115：官方自有文件列表/downurl 两阶段；单个文件失败跳过并推进页游标；签名 URL 只在内部，下载前重新解析，快照/错误脱敏。
-5. 下载：原子临时文件/改名、HTML/JSON 拒绝、空闲超时清理、503 可重试、完成记录删除后的持久去重（避免重新下载）。
-6. Assrt：搜索/详情、限流退避并自动重新排队、嵌套 langlist 繁体→zh-Hant、ZIP 内 SRT 提取与中文保存。
-7. OpenSubtitles：API Key/登录 JWT/搜索/下载，字幕 CDN 不带 API Key 或 Bearer；幂等与 SRT 保存。
-8. auto_subtitles：新下载条目自动排队两种 provider，无需手动全库扫描。
+已存在的 Emby 兼容/管理集成流程：健康/公开库浏览、详情/聚合、媒体直出、图片与缺图、播放及进度状态、后台任务等。v0.4 修改了测试期望版本到 0.4.x，其余实际产品断言继续通过。v0.4 新增的 Subsonic 在独立脚本，不混计为旧套件项目。
 
-真实上游未参与；这验证的是适配器协议实现与本地容错，不证明第三方现在允许或响应你所在地区。
+### tests/automation.mjs：8 项
 
-### 4.3 <code>tests/v03.mjs</code> — 8/9 项链接优先、TMDB 与字幕边界
+只监听本机回环的 HTTP mock 模拟外部来源和字幕网站。无需真实 Telegram Bot、115 账号、OpenSubtitles/Assrt 密钥；测试专用假凭据不是产品默认。
 
-1. TMDB 官方目录作为不绑定库的缓存轮询、分页、不暴露 API Key（本地 mock 上游）。
-2. RSS 登记零媒体落盘的 Movie/Audio 虚拟链接；缓存 TMDB enrich；跨轮询去重墓碑；内部签名 URL 不外露。
-3. 链接 HTTP 播放按 Range 在内存代理、不新增本地媒体；图片路由 302 到远端图床且不落盘。
-4. STRM 只是极小文本；复用缓存的 TMDB 元数据/海报 URL，字节和 Range 来自上游；重扫时保留链接身份。
-5. Telegram 与 115 只留不透明引用，播放/下载时懒解析；凭据脱敏。
-6. 直链即时入库；单个远程字幕失败隔离为 not_found，不拖垮其他任务。
-7. OpenSubtitles 只为新虚拟条目写 SRT 文本到数据目录 subtitles，不存视频；链接条目原址更新；STRM 重扫重新挂载已完成字幕。
-8. 新链接入库自动匹配字幕/登记，既不手动 scan 也不下载媒体。
-9. 可选原生内嵌字幕：有中文内嵌轨的 MKV/MP4 通告对应轨道，且跳过外部字幕查询。
+- 设置 write-only/blank 保留/clear；RSS/Atom/HTML 解析；
+- Telegram 大文件跳过和 token 脱敏；115 partial+fresh URL 与日志脱敏；
+- 显式下载临时 .part→原子完成、拒绝 HTML 伪装媒体、空闲/总超时及 503 重试、tombstone 不重复下载；
+- Assrt 限流退避、嵌套 langcht→zh-Hant、zip SRT；OpenSubtitles 登录/API key/Bearer/下载 CDN 不携凭据、重复幂等；
+- 显式新下载自动入字幕队列，新链接即登记；测试相关 discovery/idempotency 等，详见脚本的 eight 个顶层用例。
 
-有人会问“那电影还是不是下载了？”链接模式测试直接检查数据目录/目标目录无新增媒体文件，代理请求只消费 Range 并转回字节；HTTP 上游/115/Telegram mock 的请求日志也被断言。此处不涉及绕过第三方付费或风控。
+最终串行连跑曾出现两项字幕等待超时（7/8），随后隔离重跑 **8/8、退出 0**。过去版本也偶发相同等待；只能记录发生与复验，不宣称已证实底层根因。不要用重跑结果掩盖真实回归，若持续失败需检查 mock/worker 时序与下载文件状态。
 
-## 5. 真实浏览器冒烟（手动，不等于自动化 UI 测试）
+### tests/v03.mjs：8 项（本次不启用可选嵌入素材）
 
-使用 DSH 内置 headless 浏览器打开最终运行实例，执行实际 DOM 点击、表单提交和真实后端查询；浏览器控制台读取为空错误列表。
+链接与目录：无本地媒体副本默认登记虚拟链接；混合/纯链接库不扫描本地；STRM 指针目标提取与 URL 校验；真实 HTTP Range 代理/上游 token 不泄漏；TMDB 图表抓取/缓存/外部图 URL（其自动化 mock 请求）；已带中文内嵌字幕条目不误排外挂字幕；新链接才自动排已有提供方；内嵌字幕探测可选场景。
 
-- 首页：title Lumen 媒体中心、lang zh-CN、中文 h1/文案、无登录表单；两个脚本（admin-v03.js、app.js defer）加载，<code>window.LumenAdminV03</code> attach/extraAdmin/tmdbFields/summary/syncTmdbCharts/polish 就绪。
-- 管理台：渲染中文统计、媒体库、来源、任务、字幕设置、链接索引、TMDB 归因（英文官方声明 + 中文解释）、TMDB 目录卡/设置。
-- 通过 UI 新增纯链接库：选 mixed 后路径框隐藏且非 required，无需路径创建成功；后端返回 CollectionType=mixed；混合库行不出现扫描按钮，改为“纯链接库无需扫描本地目录”。未触发本地磁盘扫描。
-- 通过 UI 新增一条 enabled 的 TMDB 电视来源：选剧集后榜单 options 实时改为 trending_day/trending_week/popular/top_rated/on_the_air/airing_today；不绑定库允许创建；未配置 Key 时后台轮询把中文缺 Key 错误显示在 LastError，不传假 Key 出网。
-- 通过 UI 填写只写 TMDB Key 并保存：快照 TmdbApiKeyConfigured=true，Key 不出现在管理快照/DOM，输入框清空并提示已保存留空保持；清除 TMDB 弹确认后真实删除并恢复默认语言 zh-CN。
-- 通过 UI 添加直链来源默认 link：登记虚拟条目 demo-reel；管理概览 Jobs=[]、Links Items/Targets=1；链接索引显示“http/索引正常”，点击详情能打开虚拟影片详情。仅此 UI 冒烟链接指向无真实媒体的示例路径，不用于证明播放；播放代理由 v03 Node 套件验证。数据目录新增的只是 SQLite 元数据/日志，无演示视频文件。
-- 确认对话框真实动作：删除 TMDB 来源、移除虚拟链接条目、删除直链来源、删除纯链接库均成功；toast 与后端状态一致，链接移除后 Links=0 而来源仍在，删除来源/库后正确清理各自索引；临时 UI 测试数据最终为空。
-- 早前 v0.2/v0.3 播放器冒烟中 H.264/AAC MP4 在浏览器能原生解码、外挂字幕轨道渲染、JS 合成的 play() 被浏览器自动播放策略拒绝时显示中文提示；实际播放仍需用户手势，未做跨浏览器或高码率压力测试。未保存发布级截图，不虚称做了视觉回归。
+最终回归**没有设置** LUMEN_TEST_EMBEDDED_DIR，因此报告 8/8；早先 v0.3 对带真实内嵌字幕的合成 MKV/MP4 已跑出 9/9（探测到 subrip/chi、mov_text/chit 等），但那是 v0.3 历史构建证据，不混进本次 97。要复测可选嵌入场景需提供符合脚本约定的合成目录，并安装/指定 FFmpeg 生成能力；别声称本次最终构建重新验证了 9 项。生产原生解析器仍会通告内嵌字幕，不是从远程链接中提取。
 
-## 6. 常见问题与排错
+### tests/v04.mjs：11 项（新增核心）
 
-| 现象 | 排查 |
-| --- | --- |
-| 测试退出码非 0 且断言版本/条目数不符 | 看测试 against 的地址与数据目录是否是你以为的实例；是否旧进程未重启；是否指向了有历史数据/生产数据的库。换全新 LUMEN_DATA_DIR。 |
-| <code>fetch failed</code> / ECONNREFUSED | 服务未启动、端口被其他进程占用或 LUMEN_BIND 仅绑不同地址。查看终端 banner 与日志。 |
-| 自动化下载相关等待很久或某些“失败”超时 | 是否设置测试用短超时（poll5、backoff1、Assrt50ms、idle3、total30）；机器高负载时给套件留足时间，不要并发运行多个写同一数据目录的套件。 |
-| Windows 构建/替换失败 | 旧 lumen.exe 仍运行造成占用；只停自己的测试实例再构建。debug 与 release 是两个不同大文件。 |
-| 重启后 UI 仍是旧版或没有新模块 | 可执行文件是编译时嵌入资源，改 web/*.js 后必须重建并重启进程；确认 /web/admin-v03.js 返回 200 且后端 Overview.Version=0.3.0。 |
-| 字幕任务未找到/失败 | 先确认填了对应 API Key/Token（OpenSubtitles API Key 或可选登录；Assrt Token）；看任务 LastError；限流会自动退避重排；需中文条目才自动 scan；远程链接只匹配 SRT，不抽内嵌字幕；真实账号额度未在本次测试中验证。 |
-| 链接条目 Ready=false 或播放失败 | 外部签名过期、官方 API 变化、token 失效或上游拒绝；测试中 115 仅在下载/播放前重新解析，保存的是不透明引用。查看脱敏错误，不要把真实 token 贴进公开 issue。 |
-| 图片不显示 | 链接/TMDB 远端图由浏览器访问外部图片域名，受你的网络/代理与上游可用性影响；Lumen 不缓存图片。回退文字卡是允许状态，不是本地缺图片。 |
-| 端口能打开但其他设备打不开 | 监听地址、Windows 防火墙专用网络规则、同网段隔离；生产不要做公网映射。 |
-| 误设旧 LUMEN_FFMPEG/LUMEN_FFPROBE 等 | v0.3 无转码与外部工具，忽略；看当前 README/AUTOMATION，不要拿 v0.1 文档排查。 |
+每个场景真实调用 HTTP 管理 API、Emby 会话/Items/播放 Range、Subsonic GET/POST，使用本地小段生成媒体和字幕 mock，验证落盘/内存行为：
 
-## 7. 未验证清单
+1. **默认关闭**：/rest/ping 返回 XML 失败结构（即使 f=json 的二进制失败路径按约定 XML），error 40；未意外暴露未保护音频。
+2. **设置校验/凭据保密**：lifecycle 负数/越界/小数拒绝，失败不部分修改；Subsonic 密码 write-only，auto/clear、留空保留、clear 删除旧密码并停用；响应/DOM 不返回已存密码或 API Key。
+3. **认证形状**：明文、enc:hex；t=MD5(password+salt)；GET 和 POST、.view；XML 根/命名空间与 JSON envelope；多种错误码/HTTP 200 失败壳。
+4. **扫描共享目录**：同一数据源在 Emby 库有电影/音乐，Subsonic 只列音乐目录，不把电影当歌；Artists/Artist/Album/Song IDs 稳定。
+5. **音乐浏览/搜索**：getMusicFolders/getArtists/getArtist/getAlbum/getSong/getAlbumList2/legacy/getRandomSongs/search3/search2/getCoverArt 等实际输出，字段与可用空值语义。
+6. **二进制传输**：带真实 MP3 字节、stream 原始 content-type audio/mpeg、整文件/单 Range/开放尾 Range/多 Range 206 或完整；HEAD 无体长度；download attachment；封面原图；不存在返回 XML 70。
+7. **收藏/统计**：star/unstar 失败原子；与 Emby Favorites 共享；scrobble submission=false 不增计数，true 后歌曲/专辑计数与 lastPlayed，与 Emby PlayCount/LastPlayedDate 共享。
+8. **显式下载与自动字幕**：mock URL + download 模式，下载完成自动 OS 字幕；无 .part；账本登记媒体/字幕 active；确认大小与已保存 SRT。题述“显式下载”非默认零落盘路径。
+9. **播放保护与回收**：Sessions/Playing → 人工 sweep 在播放时不删；Progress 续保护；Stopped 后 grace 6 秒立即 sweep 仍保护，后台 2 秒 tick 到期回收 owned 视频+SRT；ledger Resources reclaimed / BytesSaved、历史任务保留不再重获；Emby Items 去除对应索引，原始 fixture MP4/SRT 不受影响。
+10. **无 Stopped 空闲回退**：不发送 Stopped，Range 读取开始/续访问，idle 2 秒后自动回收；既有非下载库原始电影被访问只计临时 lease/统计，不删除原件、原索引或字节；不入 owned 账本。
+11. **撤回保护**：下载+字幕 active，访问/Stopped 后 grace 到期前关闭 reclaim_downloads；租约变 paused、StoppedAt 清空、ReclaimCount 0；再等待人工 sweep 和恢复权限 sweep 仍不删 paused 文件/资源；需重新 Range 播放→Stopped 才重新进入回收并最终删除；仍保留原始/既有文件。这验证撤回不会把已受保护项错误标为回收。
 
-- GitHub Actions 的 ubuntu/windows/macos 运行器与 release 打包、校验和、softprops 发布从未实际触发。
-- Linux/macOS 本地编译/运行未实测；只确认源码按平台分支与工作流配置存在。
-- 真实 115、Telegram、TMDB、OpenSubtitles、Assrt 服务凭据与外网条件未实测；仅协议级 mock。
-- 官方 Emby 商业客户端（电视、手机、Kodi 插件等）逐款未验收；已有契约级 HTTP 冒烟，不代表所有客户端高级功能（离线同步、远程控制等）实现。
-- 高并发代理/大库/长时间运行资源曲线未测；只有空载 Windows release 数字。
-- SubHD/豆瓣没有自动接入；不把“没抓取”当成故障。合规边界详见 README 与 AUTOMATION。
+测试主体是单机回环与合成小文件，不验证真实大库并发、磁盘掉电损坏恢复、云存储一致语义；只说覆盖上述断言. 文件所有权记录逻辑仅登记通过已完成下载/保存路径的 canonical 文件，测试确认范围外的原件保留。
+
+## 4. 管理台真实浏览器验收（手工 smoke）
+
+最终 debug 实例嵌入资源后，以真实 builtin headless 浏览器访问管理页并操作，不是只 curl HTML：
+
+- 页面中文标题“采集、字幕与无感播放”，渲染新增生命周期与音乐网关段，无登录门槛变化；检查脚本加载和页面控制台错误。
+- Lifecycle 默认 Enabled true、两类 Reclaim false。grace 输入超上限 700000 被 HTML 原生约束阻止未提交，API 仍未变；有效保存 enabled/downloads false/subtitles true/grace 60/idle 120 出现成功提示，及 API 持久一致四卡/回显。随后执行 sweep 按钮提示检查完成回收 0 个条目/释放 0 B，按钮恢复可点。
+- 启用音乐网关，设置测试用户名/临时强密码保存后 toast 成功；DOM 密码框清空，placeholder 显示留空保持，身份已配置，原始 API/HTML 不返回密码。实际页面同源 /rest/ping.view 用正确临时假密码返回 status ok，错密码 error 40。直接观察界面清除凭据按钮→确认“清除音乐网关凭据”对话→toast停用，API enabled false/configured false，旧密码 ping 失败。
+- 通过界面保存含 img onerror/script 文本的用户名，仅以字面值出现在 input value，表单没有创建注入的 img/script、无执行全局副作用；随后清除凭据。临时假密码/恶意测试文本只用于隔离实例，不是产品默认或交付库数据。
+
+此 smoke 没把真实音视频播放器作为新增验收项，不替代第三方音乐客户端（Feishin/Symfonium/DSub 等）完整兼容性测试。此前版本浏览器播放了生成测试视频并测了自动播放策略相关提示；最终 v0.4 自动化 Range/HEAD 与统计已经验证，但不要把浏览器头less 操作写成“所有真实播放器观看成功”。
+
+## 5. 明确未验证 / 交付诚实边界
+
+- 无真实 115/Telegram/OpenSubtitles/Assrt/TMDB 生产账号验证。TMDB/字幕/下载是 mock 或独立单测；官方115能力研究不是本构建新增实现。
+- 官方 115 的授权上传 init 秒传优化、离线、refresh_token、文件复制等仍仅文档调研；当前没有真实账号联调、没有新增上传/自动跨账号秒传/离线入库、没有删除云端所有权文件。不宣称“任意热片跨号秒传到115”已可使用。
+- Subsonic本地实现和协议测试不等同于每个客户端都通过；未建立正式兼容认证，未实现转码/点唱机/播客/认证 API Key。播放器是否识别 OpenSubsonic 扩展、标签/封面缓存行为由客户端自定。
+- 115 云端真实直链 TTL、有无 Range、CDN、频率限额、账号资质等未实测，不能保证所有上游都支持完美拖动/观看；本地代理支持 Range 不代表上游一定接受任意 Range。
+- 未做转码、音视频解码播放链、HLS/DASH、DRM、字幕提取/OCR、远程视频内置字幕实时探测；嵌入轨通告针对本地可读文件，远程链接无法看封装内轨前先实测不猜。显示语言码能力不等于保证播放器渲染每个字幕样式。
+- Douban/SubHD/TMDB 非官方/官方边界见 AUTOMATION；不抓盗版源，不绕验证码，不做非官方115转存。
+- Linux/macOS 配置和脚本存在但最终 v0.4未构建/运行；Actions 矩阵配置未观察到实际执行；无正式 GitHub Release 资产通过运行核验。Windows GNU 最终release 仅独立健康/概览/默认值/内存采样，旧debug 全部97结果不可伪称release全跑。
+- 原始库中缓存目录出现在 .gitignore；最终交付前清理开发 target/.devtools/.dsh-browser/data 等缓存以节省磁盘。是否实际清理及保留 dist 由交付记录说明。浏览器/编译器/生成器从 GitHub 拉取均需网络，本任务未提供离线全依赖包。

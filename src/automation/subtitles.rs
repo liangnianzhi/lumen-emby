@@ -69,7 +69,7 @@ pub fn queue_item(db: &crate::db::Db, item_id: &str, provider: &str, languages: 
     if let Some((status, Some(path))) = existing {
         if status == "completed" && Path::new(&path).exists() { return Ok(false); }
     }
-    let changed = c.execute("INSERT INTO subtitle_jobs(id,item_id,provider,languages,status,created_at,updated_at) VALUES (?1,?2,?3,?4,'queued',?5,?5) ON CONFLICT(item_id,provider) DO UPDATE SET status='queued',error=NULL,languages=excluded.languages,updated_at=excluded.updated_at WHERE subtitle_jobs.status IN ('failed','not_found','completed')", params![random_hex(12),item_id,provider,languages,now]).map_err(db_err)?;
+    let changed = c.execute("INSERT INTO subtitle_jobs(id,item_id,provider,languages,status,created_at,updated_at) VALUES (?1,?2,?3,?4,'queued',?5,?5) ON CONFLICT(item_id,provider) DO UPDATE SET status='queued',error=NULL,languages=excluded.languages,updated_at=excluded.updated_at WHERE subtitle_jobs.status IN ('failed','not_found','completed','reclaimed')", params![random_hex(12),item_id,provider,languages,now]).map_err(db_err)?;
     Ok(changed > 0)
 }
 
@@ -135,6 +135,7 @@ pub async fn process_next(state: &Arc<AppState>) -> AppResult<()> {
         Ok(Fetched::Saved { path, language }) => {
             finish(&state.db, &job.id, "completed", None, Some(&path), Some(&language))?;
             log::info!("字幕已保存：{}", path);
+            crate::lifecycle::register_subtitle(state, &item.id, Path::new(&path));
             if item.is_remote() {
                 // Remote links have no local video directory. Keep only the tiny text sidecar in the
                 // data directory and update the virtual item's metadata in place (no media-library scan).

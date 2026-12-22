@@ -33,6 +33,10 @@ impl AuthCtx {
 pub async fn normalize_path(mut req: Request, next: Next) -> Response {
     let original = req.uri().path().to_string();
     let lower = original.to_ascii_lowercase();
+    // Subsonic uses case-sensitive endpoint and query identifiers; only Emby routes are normalized.
+    if lower == "/rest" || lower.starts_with("/rest/") {
+        return next.run(req).await;
+    }
     let unprefixed = if lower == "/emby" {
         "/".to_string()
     } else if let Some(rest) = lower.strip_prefix("/emby/") {

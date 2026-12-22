@@ -86,6 +86,7 @@ pub async fn process_next(state: &Arc<AppState>) -> AppResult<()> {
             if let Some(lib) = job.target_library_id.as_deref() {
                 if let Err(e) = scan_library(state, lib).await { log::warn!("下载完成但媒体库索引失败：{e}"); }
                 super::subtitles::auto_queue_after_download(state, lib, &path);
+                crate::lifecycle::register_download(state, lib, &path);
             }
         }
         Err(message) => {
