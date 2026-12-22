@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Lumen</title>
+  <desc id="desc">A luminous L and a small orb of light on a midnight-blue tile.</desc>
+  <defs>
+    <linearGradient id="tile" x1="12" y1="8" x2="116" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#172554"/>
+      <stop offset="0.55" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#070b18"/>
+    </linearGradient>
+    <linearGradient id="stem" x1="50" y1="30" x2="50" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff7d6"/>
+      <stop offset="1" stop-color="#fbbf24"/>
+    </linearGradient>
+    <linearGradient id="base" x1="44" y1="87" x2="94" y2="99" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fcd34d"/>
+      <stop offset="1" stop-color="#fb923c"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fbbf24" stop-opacity="0.55"/>
+      <stop offset="0.48" stop-color="#f59e0b" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb" cx="0.35" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#fde68a"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </radialGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="30" fill="url(#tile)"/>
+  <rect x="3.75" y="3.75" width="120.5" height="120.5" rx="29.25" fill="none" stroke="#93c5fd" stroke-opacity="0.16" stroke-width="1.5"/>
+  <circle cx="65" cy="59" r="50" fill="url(#halo)"/>
+  <g opacity="0.55" filter="url(#soft)">
+    <rect x="44" y="30" width="13" height="64" rx="6.5" fill="#fbbf24"/>
+    <rect x="44" y="82" width="48" height="13" rx="6.5" fill="#fb923c"/>
+  </g>
+  <rect x="44" y="30" width="13" height="64" rx="6.5" fill="url(#stem)"/>
+  <rect x="44" y="82" width="48" height="13" rx="6.5" fill="url(#base)"/>
+  <circle cx="93" cy="39" r="9.5" fill="url(#orb)"/>
+  <circle cx="90.2" cy="36.2" r="2.2" fill="#ffffff" fill-opacity="0.85"/>
+</svg>
