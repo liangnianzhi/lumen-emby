@@ -1,128 +1,120 @@
-# Emby 协议兼容性说明（v0.2.0）
+# Emby 协议兼容性说明（v0.3.0）
 
-Lumen 用 Rust 从零实现了一组面向自用媒体浏览与直接播放的 Emby 风格 HTTP API。本文说明**实际实现了什么、哪些只是兼容入口、哪些没有做**。它不是 Emby 官方认证声明，也不表示所有第三方客户端均已实测通过。v0.1 的转码、HLS 与登录管理页面已在 v0.2 删除；docs/research 下的旧调研只作历史背景。
+Lumen 用 Rust 从零实现面向自用浏览、直接播放与媒体自动化的 Emby 风格 HTTP API。本页说明当前**实际实现范围**，不是 Emby 官方认证，也不代表每款商业客户端已逐一实测。v0.1 的转码、HLS、登录后台已删除；v0.2 的密码/用户管理界面也不再由网页或路由暴露。实现见 [lib.rs](../src/lib.rs)、[media.rs](../src/media.rs)；历史调研在 docs/research，仅作背景。
 
-## 1. 访问模型
+## 1. 访问模型与路径
 
-- 默认监听 0.0.0.0:8096，纯 HTTP，无内置 TLS。设计场景是可信局域网。
-- 未登录即可访问全部已注册路由。中间件合成一个本地身份：session_id 为 lan、token 为 lumen-local、is_admin=true；媒体库中有一个持久本地用户（默认名“客厅”，可用 LUMEN_LOCAL_USER 修改）。
-- /Users/Public、/Users/Me、/Users/{id} 返回该本地用户，HasPassword/HasConfiguredPassword 为 false。没有真正的多用户、密码、角色或管理隔离。
-- 为兼容仍会调用登录流程的客户端，/Users/AuthenticateByName、/Users/Authenticate、/Users/{id}/Authenticate 接受请求并返回本地用户与一个真实可选会话 token（30 天）。它不校验用户名密码，因为这里根本没有登录门槛。
-- 可选令牌可放在 X-Emby-Token、X-MediaBrowser-Token、Authorization 或查询参数 api_key / X-Emby-Token。带有效本地 token 时播放会话可关联该 token；无 token 仍以局域网身份工作。/Sessions/Logout 只撤销对应可选 token，不会把局域网访问锁住。
-- 路径规范化发生在路由之前：/emby 前缀可省略，路径段、查询键等按 ASCII 大小写不敏感处理，尾部空白可选忽略。客户端生成的 /emby/Items/... 或 /emby/Users/... 可直接使用。
-- JSON 响应字段主要为 PascalCase，贴合 Emby 风格；布尔与数字保持 JSON 原生类型。自定义管理接口同样是 PascalCase 外层，但 snake_case 请求体/部分扫描结果按具体接口定义。
+- 默认监听 <code>0.0.0.0:8096</code>，纯 HTTP，无内置 TLS。设计为可信局域网自用。管理 API 同样局域网开放，**不是公网多租户安全边界**。
+- LAN 无需登录。中间件把请求关联到唯一本地用户（默认“客厅”，LUMEN_LOCAL_USER 可改）；没有实际密码或角色系统。/Users/Public、/Users/Me、/Users/{id} 返回该用户，HasPassword/HasConfiguredPassword=false。
+- 兼容会先登录的客户端：/Users/AuthenticateByName、/Users/Authenticate、/Users/{id}/Authenticate 接受调用并签发 30 天可选令牌，但**忽略输入的用户名和密码**。LAN 无令牌仍可用；有效令牌可关联播放会话。令牌可通过 X-Emby-Token、X-MediaBrowser-Token、Authorization 或查询参数 api_key、X-Emby-Token 提供。/Sessions/Logout 只撤销该可选令牌，不锁住无令牌访问。
+- /emby 前缀可省略；中间件先规范化路径再路由，路径段与查询键按 ASCII 大小写不敏感，可忽略部分尾部空白。故 /emby/Items/... 与 /Items/... 均可。JSON 响应字段主要 PascalCase；管理写接口请求体字段通常 snake_case，接受情况按各接口实际定义。
+- 缺失条目 404，非法参数/配置 400，活动任务不允许删除 409，远端不可用 503；旧转码 HLS master 等不再提供，返回 404。
 
-## 2. 已实现接口
+## 2. 标准协议与兼容路由
 
-### 2.1 系统、用户与会话兼容
+下表省略可选 /emby 前缀；路径参数写作 {id}。没有实现的接口落到统一 404，不伪造成功。
 
-| 方法与路径（省略可选 /emby 前缀） | 用途 |
-| --- | --- |
-| GET /health | Lumen 健康检查，纯文本/简单状态 |
-| GET /system/ping | Emby 风格 ping，返回产品标识字符串 |
-| GET /system/info/public、GET /system/info | 公开/完整系统信息：服务器名、版本、ID、本地用户等 |
-| GET /users/public、GET /users/me、GET /users/:id | 本地公开用户/当前用户/按 ID 用户 |
-| POST /users/authenticatebyname、POST /users/authenticate、POST /users/:id/authenticate | 兼容登录入口，忽略凭据返回本地用户与可选 token |
-| POST /sessions/logout | 撤销当前可选 token |
-| GET /sessions | 裸数组列出活动播放会话 |
-| POST /sessions/capabilities、POST /sessions/capabilities/full | 接收客户端能力声明并返回可接受结果 |
-| DELETE /sessions/:id、POST /sessions/:id | 结束指定会话 |
+### 2.1 系统与身份
 
-### 2.2 浏览、详情、搜索与个人状态
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET | /health | Lumen 存活 JSON，含版本等轻量信息。 |
+| GET | /system/ping | Emby 风格握手字符串，为客户端兼容保留。 |
+| GET | /system/info/public、/system/info | 服务名、版本、ServerId、启动时间等。 |
+| GET | /users/public、/users/me、/users/{id} | 本地用户与 LAN 身份。 |
+| POST | /users/authenticatebyname、/users/authenticate、/users/{id}/authenticate | 兼容登录；签可选令牌，不验证密码。 |
+| GET/POST/DELETE | /sessions 列表、/sessions/capabilities(/full)、/sessions/logout、/sessions/{id} | 浏览/更新/撤销真实可选会话，支持客户端上报能力。 |
 
-| 方法与路径 | 用途 |
-| --- | --- |
-| GET /users/:uid/views | 媒体库视图列表，QueryResult 包装 |
-| GET /users/:uid/items | 主查询：ParentId、Recursive、IncludeItemTypes、ExcludeItemTypes、SearchTerm、Filters、SortBy、SortOrder、StartIndex、Limit、Fields、NameStartsWith 等常用参数 |
-| GET /users/:uid/items/resume | 继续观看列表，依据播放进度与已播状态 |
-| GET /users/:uid/items/latest | 最近添加，裸数组，可用 Limit/ParentId 等约束 |
-| GET /users/:uid/items/:id | 按用户上下文取单个条目 |
-| GET /users/:uid/items/:id/userdata | 读取 UserData |
-| POST /users/:uid/items/:id/userdata | 更新收藏、已播、播放位置等；显式同时给位置和已播标志时保持精确值 |
-| GET /items/:id、GET /items/:id/similar | 条目详情、相似推荐 |
-| GET /shows/nextup、GET /shows/:id/nextup | 下一集推荐，依据系列已播进度 |
-| GET /shows/:id/seasons、GET /shows/:id/episodes | 系列的季/集别名入口，也支持 /Shows/{series}/Seasons 等大小写形式 |
-| GET /search/hints、GET /genres、GET /studios、GET /years | 搜索提示与筛选元数据 |
-| POST/DELETE /users/:uid/favoriteitems/:id | 收藏/取消收藏；POST .../Delete 旧式别名也支持取消 |
-| POST/DELETE /users/:uid/playeditems/:id | 标记已播/未播；POST .../Delete 旧式别名也支持取消 |
-| POST/DELETE /users/:uid/items/:id/rating | 设置或清除个人评分，支持 Likes 等常见参数 |
+没有真正可用的用户新建、密码修改、用户删除路由；旧用户管理页已移除。
 
-查询结果通常包含 Items、TotalRecordCount、StartIndex；IncludeItemTypes 支持 Movie、Series、Season、Episode、MusicAlbum、MusicArtist、Audio 等。字段与过滤以 src/items.rs 和 src/params.rs 实际解析为准，不是 Emby 全部查询语法。NFO 提供标题、原名、简介、年份、评分、类型、演职员、IMDb/TMDB/TVDB 标识等本地元数据，不联网补全。
+### 2.2 浏览、搜索与个人状态
 
-### 2.3 图片与下载
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | /users/{uid}/views | 用户媒体库视图，包装为 QueryResult。 |
+| GET | /users/{uid}/items | 核心查询：ParentId、Recursive、IncludeItemTypes、ExcludeItemTypes、SearchTerm、NameStartsWith、Genres、Years、Studio(s)、SortBy、SortOrder、StartIndex、Limit、Fields、Filters、IsFavorite、IsPlayed、MinCommunityRating 等已实现过滤/排序/分页。 |
+| GET | /users/{uid}/items/resume | 有未看完播放位置的继续观看条目；包装 QueryResult。 |
+| GET | /users/{uid}/items/latest | 最近加入的裸数组，Limit 等参数。 |
+| GET | /users/{uid}/items/{id}、/items/{id} | 条目详情、UserData、媒体流、可播放源。 |
+| GET/POST | /users/{uid}/items/{id}/userdata | 读取/显式更新收藏、已播、播放位置。 |
+| GET | /items/{id}/similar | 相似条目，使用本地元数据，不是在线推荐。 |
+| GET | /shows/nextup、/shows/{id}/nextup、/shows/{id}/episodes、/shows/{id}/seasons | 下一集、剧集/季别名，常用参数按实现接收。 |
+| GET | /search/hints、/genres、/studios、/years | 搜索提示与分类汇总。 |
+| POST/DELETE | /users/{uid}/favoriteitems/{id}、/playeditems/{id}；POST .../delete 别名 | 收藏、已播切换，兼容老客户端 POST 删除写法。 |
+| POST/DELETE | /users/{uid}/items/{id}/rating | 用户评分写入/清除，无在线评分系统。 |
 
-| 方法与路径 | 用途 |
-| --- | --- |
-| GET /items/:id/images/:image_type | 主图等图片，支持 Primary、Backdrop、Logo 等类型与条目回退 |
-| GET /items/:id/images/:image_type/:index | 指定背景/图片序号 |
-| GET /items/:id/images/:image_type/:index/:tag/:format/:mw/:mh/:pct/:unplayed | 客户端扩展图片 URL 形式，接受尺寸等兼容段 |
-| GET /items/:id/download、GET /items/:id/file | 原始媒体文件下载，支持 Range/HEAD 等直连语义 |
+QueryResult 包含 Items、TotalRecordCount、StartIndex 等；Latest 为数组。UserData 使用 IsFavorite、Played、PlayCount、PlaybackPositionTicks、LastPlayedDate。续播、临近结尾自动已播、NextUp 推进对本地及链接条目共用索引模型。后端是单用户数据，不会因其他 UID 请求而变成多用户隔离。
 
-图片包含 JPEG 等内容类型与 ETag；条件请求可返回 304。电影/剧集缺失图片时可按内置回退链找系列或集图；音频可取内嵌/同目录封面。图片尺寸缩放参数是兼容入口，不应期待任意裁剪质量与官方服务完全一致。
+### 2.3 图片
 
-### 2.4 播放协商、直连、字幕与签到
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET/HEAD | /items/{id}/images/{image_type} 与 /.../{image_type}/{index} | Primary/Backdrop 等本地图片、剧集级回退等；返回真实字节/相应 Content-Type，支持 ETag/If-None-Match→304。 |
+| GET/HEAD | /items/{id}/images/{image_type}/{index}/{tag}/{format}/{mw}/{mh}/{pct}/{unplayed} | 兼容扩展尺寸路径，接受客户端生成形式。 |
+| GET | /items/{id}/download、/items/{id}/file | 原始媒体附件下载；远端代理加附件名且不落盘。 |
 
-| 方法与路径 | 用途 |
-| --- | --- |
-| GET/POST /items/:id/playbackinfo | 返回 MediaSources、DirectStreamUrl、外挂 MediaStreams、UserData；POST 接收 UserId、MaxStreamingBitrate 等 |
-| GET/HEAD /videos/:id/:file、/videos/:id/:source/:file | 视频原文件直连及来源别名，支持 Range/条件请求 |
-| GET/HEAD /audio/:id/:file | 音频原文件直连，支持 Range |
-| GET/HEAD /videos/:id/subtitles/:index/:file、/videos/:id/:source/subtitles/:index/:file | 外挂文本字幕下载/转换；支持 SRT、VTT 等兼容格式与 StartPositionTicks 偏移 |
-| POST /sessions/playing | 开始播放/上报播放状态 |
-| POST /sessions/playing/progress | 进度上报、暂停/恢复状态 |
-| POST /sessions/playing/stopped | 停止上报，保存进度并更新已播 |
-| POST /sessions/playing/ping | 播放会话保活 |
+v0.3 TMDB 链接元数据只存图片远端 URL 与稳定标签。对应图片路由命中 remote_url 时返回 **307 Temporary Redirect + Location** 到外部 CDN（仍带 ETag/304 语义）；不在 Lumen 下载、缩放或缓存海报。中文网页目录卡直接加载外链图片。离线上游不可用时是否还有图取决于客户端缓存，不保证与本地海报视觉相同。此路径不执行图片转码编码，只交付已有资源或重定向。
 
-v0.2 的 PlaybackInfo 只给直接播放地址，SupportsTranscoding=false，不再生成 TranscodingUrl，也不提供转码决策。请求里要求转码或指定码率不会变成服务端转码。HLS 主播放列表 /videos/:id/master.m3u8 等已移除，请求会落入未找到处理。播放器必须能解码原始视频/音频容器；MP4(H.264/AAC) 在已测浏览器中可直接播放，其他编码取决于客户端能力。
+### 2.4 播放协商、字节直出与外挂字幕
 
-播放进度通过 Emby 播放会话签到写入本地用户数据；接近结尾（约 95%）会标记已播并移出继续观看。外部客户端若只读 Items 而不上报 Sessions，不会自动获得进度同步。
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET/POST | /items/{id}/playbackinfo | 接受常见查询及 DeviceProfile JSON，返回 MediaSources；选 direct 源。 |
+| GET/HEAD | /videos/{id}/{file}、/videos/{id}/{source}/{file}、/audio/{id}/{file} | 原文件或远端链接字节；接受 static、MediaSourceId 等查询参数。 |
+| GET | /items/{id}/download、/items/{id}/file | 同上附件式。 |
+| GET/HEAD | /videos/{id}/subtitles/{index}/{file}、/videos/{id}/{source}/subtitles/{index}/{file} | 外挂/已完成 SRT 转 VTT 交付；支持时间偏移查询参数；返回适配的长度/内容类型。 |
 
-### 2.5 媒体库刷新
+- MediaSources 提供 Path、Protocol、Container、RunTimeTicks（已知时）、MediaStreams、DirectStreamUrl、SupportsDirectPlay/SupportsDirectStream 等；SupportsTranscoding=false，不提供 TranscodingUrl。没有视频/音频转码，不存在 HLS 会话与 master.m3u8。
+- 本地文件直出支持 Range 206、HEAD、Content-Range、Content-Length、Accept-Ranges；普通非 Range GET 可条件请求 ETag→304，坏 Range→416；视频/音频流式文件读取，不整段加载进堆。下载/附件使用对应内容处理。
+- 链接条目播放时由 Lumen 用当前有效引用 GET 或 HEAD 上游。转发客户端 Range 与上游 200/206/416、Content-Type、Content-Length、Content-Range、Accept-Ranges、ETag、Last-Modified 等必要响应；加 private,no-store 与 nosniff。字节块从上游流式转发，不先下载完整电影、不持久化媒体缓存；失败映射 503 并提供中文原因，不把含密钥的真实上游 URL 回给客户端。实际能否拖动由上游是否支持 Range 决定。
+- 远端链接与本地文件使用同一 direct/PlaybackInfo 入口。浏览器原生仅支持它能解码的媒体；后端不生成 HLS。
 
-| 方法与路径 | 用途 |
-| --- | --- |
-| POST /library/refresh | 标准 Emby 风格全库刷新入口，立即触发重新扫描并返回成功状态 |
+### 2.5 播放签到
 
-## 3. Lumen 自定义管理 API
+POST /sessions/playing、/sessions/playing/progress、/sessions/playing/stopped、/sessions/playing/ping 接受 ItemId、MediaSourceId、SessionId/PlaySessionId、PositionTicks、IsPaused、IsMuted、PlayMethod 等常用字段。持久化播放位置、已播状态、用户数据与会话；刷新网页或第三方客户端重新查询能读到。不实现远程控制其他客户端、离线同步下载或公网会话管理。
 
-以下接口不是 Emby 标准，供内嵌中文网页使用，也可在本机脚本中调用。它们位于 /lumen/admin 或 /emby/lumen/admin，沿用局域网开放身份，没有额外管理员登录。
+## 3. 条目来源与 v0.3 链接优先模型
 
-| 方法与路径 | 用途 |
-| --- | --- |
-| GET /lumen/admin/overview | 版本、本地用户、访问模式、媒体库、条目计数、扫描状态、自动化统计、探测/转码状态 |
-| GET/POST /lumen/admin/libraries | 列出/创建媒体库，body 含 name、collection_type、paths |
-| PUT/PATCH /lumen/admin/libraries/:id | 修改库名或路径 |
-| DELETE /lumen/admin/libraries/:id | 删除库索引与关联用户数据，不删除磁盘媒体文件 |
-| POST /lumen/admin/libraries/:id/scan | 立即扫描指定库，返回扫描摘要 |
-| GET /lumen/admin/automation | 来源、下载任务、字幕任务、设置快照与计数 |
-| POST /lumen/admin/sources | 新建来源；GET 不在该路径，列表从 automation 快照取 |
-| PUT/PATCH/DELETE /lumen/admin/sources/:id | 更新/删除来源；GET 单独路径未注册 |
-| POST /lumen/admin/sources/:id/poll | 立即轮询并返回发现/入队/跳过/警告或错误 |
-| POST /lumen/admin/jobs/:id/retry、DELETE /lumen/admin/jobs/:id | 重试失败下载；删除终态记录 |
-| POST /lumen/admin/jobs/clear-finished | 清理终态下载记录，不解除持久去重 |
-| POST /lumen/admin/subtitles/scan | 为缺失中文字幕的条目排队，body 指定 provider 与可选 languages |
-| POST /lumen/admin/subtitles/:id/retry、DELETE /lumen/admin/subtitles/:id | 重试失败/未找到任务；删除非活动记录 |
-| PUT /lumen/admin/settings | 写入字幕服务设置、自动字幕开关、撤销凭据；响应为脱敏快照 |
+v0.3 新增的是 Lumen 内部来源语义，不是 Emby 标准中的官方 link 协议。客户端仍通过同一 Items/Images/PlaybackInfo/Sessions 读取。内部区分：
 
-管理台响应中 overview 的 Transcoding.Enabled 为 false，MetadataProbe 显示 Native=true、Ffprobe=null；这些是诚实状态，不是 v0.1 残留功能。自动化配置字段、状态机、脱敏和错误语义详见 [AUTOMATION.md](AUTOMATION.md)。仅上表及 src/lib.rs 注册的路由存在，未列出的路径（如 /admin、/users 管理写接口、/items/:id/playbackinfo 的旧转码分支、/videos/:id/master.m3u8）不应假定可用。
+| 机制 | 媒体与图片持久化 | 能提供的信息 |
+| --- | --- | --- |
+| 本地实体文件扫描 | SQLite 元数据；不复制媒体/图片。 | 纯 Rust 探测支持容器的时长、部分 codec/宽高/声道等；读取 NFO。 |
+| 实体库 STRM 指针文件 | 只读极小文本 URL，登记不透明 target；不拉媒体、不存海报。 | 由引用/扩展/已缓存 TMDB 推断；不读取远端字节，不知道真实流/内嵌字幕。 |
+| 链接登记 link（默认） | 只留数据库引用；TMDB 命中仅补元数据与外链图；不下载或转存媒体。 | 保守的 Video 或 Audio 占位流与容器类型；不伪造 codec、宽高、声道、时长。 |
+| 显式下载 download | 唯一通常写媒体的模式，流到 .part 后原子改名再扫描；供用户明确要求落盘的场景。 | 对真实文件做原生探测，随后增量自动匹配字幕。 |
 
-## 4. 媒体识别与字幕边界
+- **纯链接库 mixed**：不带本地目录、不做文件扫描；接收视频→Movie、音频→Audio 链接。普通 movies/music 库可同时有扫描条目和链接虚拟条目。当前不把多个零散链接自动合并成 Series/Season/Episode 或专辑层级。不匹配的库类型/扩展计入 Skipped，不硬造一个播放条目。
+- 链接条目有稳定 ID、标题、年份提示、扩展容器、大小（上游提供时）、可播放引用；origin=link 不会被普通扫描当成本地缺失条目清理。STRM 由实体库扫描得到，origin仍为扫描来源，但 media.link_id 指向不透明 HTTP target；重扫能保留链接身份及已保存字幕关联。
+- 写入链接登记时 TMDB 仅按**标题+年份**匹配已有缓存，普通轮询/扫描不逐部请求在线详情。命中补简介、评分、年份、TMDB id、远端海报/背景；未命中仍可登记，只是元数据更少。TMDB 榜单本身仅是目录缓存，不是可播放媒体，必须另有合法来源提供资源。
+- auto_seen 持久去重独立于任务/条目列表，删除完成任务或虚拟条目不会让同一来源下一轮立刻重复新增。移除链接条目清其引用/用户数据并保留去重记录；可重新轮询新增来源或换命名空间。删除来源不再新增，不撤销已下载文件，也不删除上游真实资源；已登记虚拟条目的索引由链接删除操作单独管理。
+- TMDB 清空缓存只清目录，订阅与设置保留，下次轮询再填。链接可用性由外部服务决定；签名过期、原来源删除、上游拒绝都可能导致播放 503，需更新来源后重试。
 
-- 支持本地媒体库分类：电影、剧集、音乐。文件名/目录/NFO 识别影片、系列、季、集、专辑、艺人；合成剧集季名可能为“Season 1”，别名查询按实际入库名称匹配。
-- 内置纯 Rust 探测读取常见 MP4/MOV/M4A 容器与音轨/视频轨信息、WAV、FLAC、MP3 等基础字段。MKV/WebM/AVI 等未完整解析头部时仍可按扩展名索引并尝试直连，但时长、分辨率、编码列表可能缺失或不准确。客户端原生可播时直连仍可用。
-- NFO 字段优先于文件名；示例 fixture 的 runtime=1 分钟会被当作元数据显示。这是测试素材元数据，不是探测把长片误判为 1 分钟。
-- 外挂字幕随库扫描，支持常见语言/强制标记。播放器得到字幕轨；直连接口可返回 SRT/VTT 并按请求偏移。不提取内嵌字幕、不识别图形字幕、不转码字幕为图形格式。
-- 自动字幕只写 SRT，见自动化指南。
+## 4. 字幕模型
 
-## 5. 实际验证矩阵与未验证项
+- **本地外挂字幕**：扫描同目录命名/语言，出现在 MediaStreams（Type=Subtitle，外挂交付 URL），经字幕路由转 WebVTT；SRT→VTT 与 StartPositionTicks 参数已有协议测试。
+- **本地内嵌文本字幕探测**：纯 Rust 只读容器轨表，识别 MP4 系列与 Matroska/WebM 的常见文本及部分位图字幕标识，通告 Codec、Language、Title、Default/Forced（可读时）、IsExternal=false 等。检测到中文内嵌后自动匹配认为已有中文，跳过字幕站请求。**通告内嵌轨不等于 Lumen 会抽取/烧录/提供额外外挂下载**；第三方客户端能否显示或选择取决于它对该原始文件/容器的能力。远程链接未下载内容，不会通告未观察到的内嵌轨。
+- **外挂文本自动化**：OpenSubtitles REST 或 Assrt；只接受通过时间轴校验的文本 SRT（支持常见编码解码、ZIP 常用 deflate 内存解包）。RAR/7z、ASS/SSA/WebVTT 等不从压缩包冒充 SRT；不抽 PGS/VobSub/位图，不自动改帧率或简繁转换；任务失败/未找到/限流退避在管理 API 可见。两提供方仅本地协议 mock 验证，未用真实账号验收。
+- **保存位置与通告**：显式下载入库尽量保存到视频同目录的主文件名.zh-Hans.srt 或 .zh-Hant.srt，再重扫库；失败清理 .part，不覆盖已有同名。远程链接没有本地视频目录，文本保存到 LUMEN_DATA_DIR/subtitles/{ItemId}.{语言}.srt，只增量更新该条目 media.subtitles，设置轨道索引/title/default 后 upsert 该条目，不扫描全库；随后 Emby 字幕路由与 MediaStreams 可通告它。删链接/库不承诺自动清理已保存小 SRT；文件被删后可手动重新排队。只持久化字幕文本是有意的最小落盘，不是缓存影片。
 
-| 项目 | 本次观察 |
-| --- | --- |
-| 协议自动化 | tests/e2e.mjs 16 项通过：系统/本地身份/可选 token、库与条目、NFO、原生探测、筛选分页、系列别名、图片 ETag、直连 Range/HEAD/304/416、字幕偏移、PlaybackInfo 无转码、收藏/评分/签到/继续观看/NextUp、库管理清理、中文静态资源 |
-| Release 核心协议 | 同一套 16 项在 Windows x64 release 二进制、全新数据目录通过 |
-| 真实浏览器 | 内置无头浏览器：中文首页、管理台、详情、播放器 readyState=4、视频可解码、外挂字幕轨；确认删除库生效 |
-| 第三方 Emby 客户端 | 未安装/登录/播放实机验证，不声明认证兼容 |
-| 跨平台实机 | 本次只在 Windows x64 编译运行；Linux/macOS 由 CI 配置覆盖意图，尚未观察 Actions 结果 |
-| v0.1 功能 | 转码/HLS/登录管理已移除，旧 22 项测试不适用于 v0.2；不要混用旧指标或旧接口预期 |
+## 5. 自定义管理 API（非 Emby 标准）
 
-如果某个客户端依赖未实现的 Emby 接口、强求 HLS/转码、特定图片裁剪、内嵌字幕或官方登录流程，它可能显示不完整或无法播放。欢迎以真实客户端的具体请求作为兼容性补强依据；当前文档只承诺已列出的契约。
+用于中文内置控制台，与第三方客户端无关。路由见 [src/lib.rs](../src/lib.rs)，均有可选 /emby 前缀、LAN 开放。操作流程与配置示例见 [AUTOMATION.md](AUTOMATION.md)。
+
+| 方法 | 路径（前缀 /lumen/admin） | 用途与返回 |
+| --- | --- | --- |
+| GET | /overview | Version、ServerName、Bind、TotalItems/ItemCounts、Libraries、LocalUser、Access、MetadataProbe、Transcoding{Enabled:false}、Links 计数。 |
+| GET/POST | /libraries | 列表 / 创建 {name,collection_type,paths}；movies/tvshows/music 或 mixed。mixed 不接受 paths，普通库必须非空有效目录；创建普通库后异步首次扫描。 |
+| PUT/PATCH/DELETE | /libraries/{id} | 改名或普通库改 paths（类型不可改）；mixed paths 清空不扫描；删除只清索引不删真实文件；普通库变更触发扫描。 |
+| POST | /libraries/{id}/scan | 普通库按需扫描（扫描互斥），返回扫描统计；mixed 无需本地扫描，网页隐藏按钮。 |
+| GET | /automation | Sources 脱敏投影、Jobs 脱敏投影、Subtitles、Settings（只写凭据配置布尔）、Counts、Links、Catalog。 |
+| POST | /sources | {name,kind,config,target_library_id,enabled?}；kind=rss、atom、url、telegram、cloud115、tmdb。非 tmdb 必须绑定存在库。返回 {Source}。默认 link，仅 config.delivery=download 才显式下载；tmdb 只写目录缓存。enabled=true 时立即触发异步轮询。 |
+| PUT/PATCH/DELETE | /sources/{id} | 合并更新名称/enabled/target_library_id/config；kind 不可改；密钥空字符串保持旧值，其他键按合并规则，url/feed 的 title 可显式 null 清除。配置变化清 cursor/last_error；返回 {Source} 或删除 204。 |
+| POST | /sources/{id}/poll | 等待该来源本轮结果（每来源独立互斥），{Ok,Discovered,Queued,Linked,Skipped,Partial,Warnings} 或 {Ok:false,Error}（脱敏）；tmdb 返回入目录计数。 |
+| POST | /jobs/{id}/retry；DELETE /jobs/{id}；POST /jobs/clear-finished | 显式下载队列：仅 failed 可重试为 queued；仅非活动可删，活动 409；清历史不移除 auto_seen。 |
+| DELETE | /links/{ItemId} | 仅删 origin=link 的虚拟条目、内部引用与其用户数据；不存在或非链接 404。不删除外部真实文件、STRM 原文件或下载入库条目。 |
+| DELETE | /catalog | 清空 TMDB 缓存条目，返回 {Removed}；订阅与设置保留。 |
+| POST | /subtitles/scan；/:id/retry；DELETE /:id | 手动按 provider 排队缺中文的条目；重排 failed/not_found，已保存文件缺失的 completed 也可重排；非 queued/working 可删，活动 409。 |
+| PUT | /settings | 局部更新字幕凭据/基础地址、auto_subtitles、TMDB Key/locale/base、clear_opensubtitles/clear_assrt/clear_tmdb 等；返回 automation 快照，不回显密钥。 |
+
+补充契约：Telegram bot_token、115 access_token 不出现在 Sources.Config；ConfiguredSecrets 只列哪些键已配置。任务 URL 对 Telegram 掩码、115 快照固定隐藏临时签名；管理快照不返回字幕密码/Key/TMDB Key。设置中的空值：显式空 os_username/base 可清除，空密钥/密码保留旧值。更换 os/assrt/tmdb API 基础地址会先撤销该服务旧凭据，需同请求或以后重新提供，防止自动把旧凭据发往新主机。这是 LAN 无登录下的防误用机制，但不能替代可信网络隔离。

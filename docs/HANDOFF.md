@@ -1,97 +1,96 @@
-# Lumen 交接文档（v0.2.0）
+# Lumen 交接文档（v0.3.0）
 
-写给后续接手的维护者或没有本次对话记忆的新会话。先读 README 了解用户目标，再读本文了解现状、关键决策、踩过的坑和下一步；不要仅凭 v0.1 的历史摘要恢复已删除的功能。
+写给后续维护者或没有本次对话记忆的新会话。先读 [README](../README.md) 了解产品与用户目标，再读 [AUTOMATION.md](AUTOMATION.md) 操作配置、[COMPATIBILITY.md](COMPATIBILITY.md) 协议契约；本页记录现状、设计理由、踩过的坑和下一步。不要依据 v0.1 历史摘要恢复已删除的转码、外部 FFmpeg 或登录后台。
 
 ## 1. 当前状态与用户目标
 
-- 仓库：<https://github.com/liangnianzhi/lumen-emby>，默认分支 main，MIT。v0.2.0 源码、测试、脚本、中文网页、文档与工作流已纳入 main；精确提交以远端历史为准。
-- 用户原始目标：自建轻量、可被主流 Emby 协议客户端接入的媒体服务器，资源占用小、细节完整、代码与文档都在 GitHub，由助手主动做技术决策和补齐，而不是让用户手工写代码。
-- v0.2 的明确转向：用户表示不需要转码并要移除相关工具；只在中文环境、局域网 IP 自用，不需要登录账号系统或 HTTPS；不满足于纯本地，希望自动接入 115 等网盘、Telegram 频道、分发链接与字幕站，形成流程自动化。也询问 Lumen 是否原创以及是否有更合适自研架构。
-- 结论口径：Lumen 是为本项目从零编写的原创 Rust 软件，不是第三方软件改名、分支或包装；Emby 只是协议兼容目标，不声称商标唯一或官方认证。v0.2 继续单二进制/低资源路线，自行实现轻量协议与自动化，而不是改造现成重型媒体服务器。
+- 仓库：<https://github.com/liangnianzhi/lumen-emby>，默认分支 main，MIT，Copyright © 2026 liangnianzhi。版本 Cargo.toml 0.3.0。v0.3.0 源码、测试、脚本、中文网页、文档与工作流纳入 main，精确提交以远端历史为准。
+- 最初目标：自建轻量、主流 Emby 协议第三方客户端可接入的媒体服务器，低资源占用，代码/脚本/文档在 GitHub，由助手主动补细节，不让非程序员用户做技术决策。
+- v0.2 转向：不要转码，相关工具移除；只中文局域网 IP 自用，不要账号密码系统/HTTPS；从本地为主改为自动化接入 115、Telegram 频道、分发链接、字幕站。已确定 Lumen 是**为项目从零编写的原创 Rust 软件**，非第三方改名、分支或包装；Emby 仅是协议兼容目标，不主张商标唯一或官方认证。
+- v0.3 用户最新方向：研究 SubHD 能否用；解释并减少本地磁盘占用；全流程自动化但尽量少持久化，优先链接/极小 STRM/数据库引用，图片用 TMDB 远端链接，不把媒体搬回本地；订阅热门 TMDB/豆瓣等目录，把合法资源登记/转存 115 并取直链供 Emby 客户端按需播放；探测外挂与内嵌字幕，缺中文再自动取字幕；避免全库并发扫描/写链接之类压力大的工作量，降低内存 CPU 与写盘。
+- 合规产品边界：不实现盗版抓取、绕过付费/DRM/验证码/Cloudflare、未授权 Cookie/逆向接口、非官方 115 分享转存、个人账号 MTProto 抓取。只接官方/公开且用户自有或获授权的来源；规则允许的地区和账号条件由使用者负责。SubHD 无已确认公开官方 API 且受 robots/反爬限制，只说明人工外站，不集成自动抓取；豆瓣无可自助官方 API，不抓；TMDB 用自己 Key 的官方 v3，显示归因。115 只官方 Open API 自有文件，实际开放平台政策可能变化且未真实账号实测。
 
-当前交付状态：v0.2.0 实现、协议/自动化/单元/浏览器本地验证、Windows x64 release 测量与完整中文文档均完成。GitHub Actions 配置已写好但未实际运行，尚无由工作流产生的正式 Release 资产；外部真实 115/Telegram/字幕站账号和官方 Emby 客户端未实测。不要把“测试通过”扩大成上述未验证事项。
+当前交付状态：v0.3.0 代码、中文前端、链接/TMDB/内嵌字幕、回归测试、Windows x64 release 本地构建与占用测量、文档、CI/release 配置完成。**Actions 从未实际运行，尚无工作流产生的正式 GitHub Release；真实外部服务凭据/真实 Emby 商业客户端/Linux/macOS/MSVC 实跑未验证；72 项自动化在最终 debug 跑，release 只独立验证健康、概览、扫描与空载测量。** 不要把本地测试通过扩大成上述未验证事项。
 
-## 2. 运行与验证速查
+## 2. 架构与源码地图
 
-- 构建：cargo build --release --locked；默认产物 target/release/lumen(.exe)。本次 Windows 测量用 GNU/UCRT target x86_64-pc-windows-gnu，见 docs/BUILD.md。
-- 启动：默认 0.0.0.0:8096、数据 ./data、纯中文免登录；LUMEN_DATA_DIR、LUMEN_BIND、LUMEN_LOCAL_USER 等见 README。首次空库没有媒体，管理台添加本地目录或扫描自动入库。
-- 单元：cargo test --locked --lib，本地 28 通过。
-- 协议 E2E：对 fresh 空数据目录服务运行 node tests/e2e.mjs，本地 16/16；同一套也在 release fresh 通过。
-- 自动化 E2E：快速测试参数启动服务后 node tests/automation.mjs，本地 8/8。脚本仅 Node 内置模块并自带本机 HTTP mock，不需 npm。
-- 环境变量 LUMEN_TEST_BASE、LUMEN_TEST_MEDIA 指向服务与合成素材。FFmpeg 仅在开发时生成 fixtures，不在产品运行时中。
-- 本次产物：4,460,544 字节；空载工作集 9,306,112 字节（8.875 MiB）；私有内存 2,818,048 字节（2.6875 MiB）。不要混入 v0.1 旧数字或 debug 数字。详见 docs/MEASUREMENTS.md。
-- 产品代码在 src/ 与 web/；测试在 tests/；生成测试素材脚本 scripts/make_fixtures.py；构建脚本 scripts/build-windows.ps1、scripts/build-unix.sh；CI 在 .github/workflows/ci.yml、release.yml；用户文档 README.md、docs/AUTOMATION.md、COMPATIBILITY.md、BUILD.md、TESTING.md、MEASUREMENTS.md、CHANGELOG.md。docs/research 是 v0.1 历史调研，不应覆盖 v0.2 现实。
+单 Rust 二进制，SQLite 元数据/索引；网页资源编译时嵌入，无需 Node/npm 运行时或前端打包器；无 FFmpeg 子进程或媒体编码。
 
-## 3. 架构地图
-
-| 位置 | 职责 |
+| 文件/模块 | 责任 |
 | --- | --- |
-| src/main.rs、config.rs、state.rs | 读取环境变量，初始化数据目录/DB/本地用户，绑定监听，启动后台 worker；纯中文启动日志 |
-| src/lib.rs | 路由表、状态注入、请求体上限；规范化中间件必须在最外层先执行 |
-| src/auth.rs | 局域网开放身份合成、可选 Emby token、兼容登录、系统信息、会话列表/能力/登出、路径规范化 |
-| src/db.rs、models.rs | SQLite bundled 连接、迁移、媒体库/条目/用户数据/播放会话/设置及自动化表访问 |
-| src/scanner.rs、nfo.rs、probe.rs | 文件扫描、NFO/图片/外挂字幕发现、纯 Rust 原生容器探测 |
-| src/items.rs、dto.rs、params.rs | 查询/过滤/排序/分页、详情/系列/NextUp/个人状态、DTO 序列化、参数解析 |
-| src/media.rs | PlaybackInfo、直连视频/音频、Range/条件请求、图片/下载、字幕转 VTT/偏移、播放签到 |
-| src/admin.rs | overview、媒体库 CRUD 与扫描、全库刷新 |
-| src/web.rs、web/ | include_str 内嵌纯中文单页、CSS、JS、manifest、favicon；零 npm 依赖 |
-| src/automation/mod.rs | 表初始化、持久去重、来源轮询协调、脱敏、worker 主循环、任务重试/清理 |
-| src/automation/sources.rs | RSS/Atom/直链/Telegram/115 适配，115 下载时重新换取临时地址 |
-| src/automation/download.rs | 流式下载、原子落盘、大小/类型/时长/空闲校验、入库触发 |
-| src/automation/subtitles.rs | OpenSubtitles/Assrt 搜索下载、节流退避、语言/编码/时间轴/ZIP 校验、自动排队 |
-| src/automation/api.rs | 管理 API 快照/增删改、设置只写凭据、脱敏、base 变化撤销旧凭据 |
+| Cargo.toml / Cargo.lock | v0.3.0；axum/tokio/reqwest(rustls,json,stream,gzip,multipart)、rusqlite bundled、roxmltree、zip、encoding_rs 等；release 体积 profile。 |
+| src/main.rs / config.rs / state.rs | 环境配置、初始化 DB、本地用户、扫描、工作线程、绑定监听；应用状态与扫描锁。 |
+| src/db.rs / models.rs / dto.rs / timeutil.rs | SQLite 与查询、条目/用户/媒体/字幕模型、Emby JSON 映射与时间格式。 |
+| src/auth.rs / lib.rs / error.rs / params.rs / util.rs | LAN 合成身份、可选兼容令牌、规范化中间件、全部路由、错误信封、参数/Range/文件名工具。 |
+| src/admin.rs | 概览、媒体库管理、按需扫描；允许 mixed 但不绑定目录、不调用文件扫描；library refresh。 |
+| src/scanner.rs / probe.rs / nfo.rs | 本地实体/媒体库扫描、NFO 元数据、纯 Rust MP4/MOV/MP3/WAV/FLAC 等有限容器探测；有界读取不拉完整媒体；扫描预处理 STRM，链接条目在实体库重扫中保留。 |
+| src/embedded.rs | 纯 Rust 只读轨表探测 MP4/MOV 系列与 MKV/WebM 大概率文本字幕轨；不抽字幕、不缓存媒体字节。 |
+| src/links.rs | 不透明链接目标、HTTP/STRM/Telegram/115 懒解析、链接入库、增量元数据/外链图片、链接投影/移除。 |
+| src/catalog.rs | TMDB 官方榜单缓存、离线标题/年份匹配、归因所需数据；TTL 约 180 天，Key 只写。 |
+| src/automation/mod.rs | 自动化 schema/worker、每来源锁与调度、持久 auto_seen、入队/重试/删除、错误脱敏与 115/tmdb 分发。 |
+| src/automation/sources.rs | RSS/Atom/MIME 推断、Telegram Bot API、115 官方列表/downurl；校验、逐条容错与部分成功 warnings。 |
+| src/automation/download.rs | 显式下载队列 worker、原子 .part、超时、幂等改名、原生扫描及增量字幕；链接模式默认不经过此路径。 |
+| src/automation/subtitles.rs | 缺中文判定、OpenSubtitles/Assrt、限流退避、校验解码/ZIP、本地或远程增量保存与重排。 |
+| src/automation/api.rs | 自定义管理 API、设置与密钥写保护、脱敏快照、校验、删除/重试。 |
+| src/media.rs / web.rs | 直连 Range/条件请求、链接流式代理、图片真实字节或307远端、字幕 VTT、签到、嵌入静态资源。 |
+| web/index.html, app.js, app.css, admin-v03.js, manifest.json | 纯中文免登录前端。admin-v03.js 独立扩展链接索引/TMDB 目录与归因/TMDB 设置；app.js 主壳和主管理页调用其 hooks。 |
+| tests/e2e.mjs, automation.mjs, v03.mjs | Node 内置模块协议、真实 worker 对本地 mock、链接优先验收；无 npm 依赖。 |
+| scripts/make_fixtures.py；build-*.ps1/.sh | FFmpeg 仅开发时合成 fixture；release 构建/打包脚本。 |
+| .github/workflows/ci.yml, release.yml | 三平台单测、Ubuntu 三测试分片、标签发布资产；只配置未观察运行。 |
+| docs/research/*.md | v0.1 公开资料/调研历史，不是当前规范；如与新代码/文档冲突以代码和本页为准。 |
 
-数据流：来源发现只产生带去重键的任务；下载成功才写库目录并扫描；字幕按条目匹配、写视频同目录同名 SRT 后再扫描。没有外部消息队列、Redis、Node 服务或转码子进程。
+## 3. 关键决策及理由
 
-## 4. 关键设计与理由
+1. **单二进制、链接优先。** 不再借 FFmpeg 做探测/编码；有限原生探测换低依赖与小体积。链接模式只登记 Movie/Audio 虚拟条目，播放时流式转发，因此大部分资源成本在按需网络/CPU I/O 而非磁盘。不能为了“探测更多”就恢复自动整片下载或并发探测远程内嵌字幕。
+2. **不透明引用，不存易泄漏的完整签名。** 直链/STRM 由 link_targets 保存 URL；Telegram 只存 file_path 和来源 id、运行时取 token；115 只存 pick_code 和来源 id、播放/下载前重新 POST downurl，避免保存的临时链接过期；HTTP headers 从不直接投影给前端。来源删除可使依赖引用不可用，错误应提示重新配置/轮询。脱敏只是防意外泄漏，SQLite 中来源凭据/直链仍是明文，LAN 信任边界内不宣称静态加密。
+3. **真实工作与本地 mock 分开。** 115/TG/字幕站/TMDB 的协议实现用本地 HTTP mock 做真实后端 worker、超时/重试/脱敏/流字节验证；没有伪装成已用真实账号验收。官方 API 可能变，未来加线上 smoke 需用户自己 Key，不提交密钥/录制私有 token。
+4. **避免重复与重试风暴。** auto_seen 是持久已完成/已见 tombstone；RSS/TG/115 键按来源命名空间。链接入库将 target、item、seen 在一个 SQLite 事务提交，失败不会误烧 tombstone；下载先排队再写 part。全局不再用一个锁卡所有来源，每来源独立锁且调度先记时间再异步轮询；一个附件失败形成 warning/部分成功而不是丢 cursor 卡整频道。成功有剩余 warnings 时 LastError/Partial 可见，但管道继续。
+5. **默认不写媒体，只有显式 download。** v0.2 已存在下载 worker 保留为 opt-in，下载有 connect/idle/total 超时、HTML/JSON 伪装拒绝、大小与 Content-Length 完整性检查、原子临时文件、LRU 无关。默认 link 为不落盘路线。mixed 库只存链接，普通库可混合扫描与链接；STRM 留在实体库扫描模型。
+6. **元数据轻量缓存，不冒充可播放资源。** TMDB 目录只给简介/年份/评分/外链图 URL；普通入库只查缓存匹配，不逐片线上去重请求；没有 TMDB Key 给中文错误而不是出网失败循环。豆瓣/SubHD 未接是合规/技术边界，不应当作待修 bug。TMDB 归因是 API 使用条件，不在生产构建去掉；现在只保证英文官方声明和标志外链存在，正式公开发布前可按 TMDB 最新品牌规范复核标志来源/呈现。
+7. **极其克制的字幕落盘与增量索引。** 本地探测只通告内嵌轨；两站可取的是外挂 SRT 小文本，ZIP 内存解压限定，失败不写半成品。远程条目保存到数据目录 subtitles 下，完成只 upsert 该条目、不整库扫描。STRM 重扫会恢复已完成的本地 sidecar；普通本地条目仍扫描同库更新。自动队列只针对刚下载/新链接命中的新条目，避免反复全库扫描；真实探测到中文内嵌或外挂就不请求站。简繁提示只按候选中文字段归类不转码文本；Assrt 剧集有 SxxEyy 与候选严格标记过滤，防取错集。
+8. **限流和可重试状态。** HTTP 429 Retry-After 与 Assrt 30900 等用限流内部信号转 queued 延后 updated_at；Assrt 请求由全局门串行间隔。OpenSubtitles 下载跳到 CDN 使用独立 plain client，不带 API Key/Bearer；Assrt 仅同源 scheme/host/port 带 token，跨主机省略。未在真实额度下长跑。
+9. **LAN 免登录是明确产品偏好。** 兼容登录仍发可选令牌供会登录的客户端；不是真正账号隔离。为避免 LAN 内误改 base 顺便外泄已有凭据，base 改动先撤销关联旧密钥/密码，同请求可重填，UI 对空密钥写明“留空保持”。这不能防能访问端口的人直接重新填。无 TLS/公网加固是范围外。
+10. **源码嵌入与严格版本感知。** web/* 编译时 include_str，改完必须重建重启；前端管理员模块是多文件 IIFE 注入 window.LumenAdminV03，无构建工具。源码版本与 UI/测试断言同步，不能继续旧进程来验收新编译。
 
-1. **免登录不是半成品鉴权**：v0.2 明确服务可信局域网，去掉用户管理 UI/路由、密码门槛与 HTTPS 配置。auth 中间件合成 is_admin=true 的本地身份；仍保留可选兼容 token/登录入口，是为第三方向导客户端可能先登录，不代表安全隔离。任何 LAN 可达者都可进管理台、改来源、读媒体，文档必须持续醒目提示不要公网暴露。若未来加公网能力，需要重新设计真实鉴权/CSRF/限流，而不是只藏按钮。
-2. **无转码**：删除 src/transcode.rs、HLS 分支与 ffmpeg/ffprobe 子进程。PlaybackInfo 只给 DirectStreamUrl、SupportsTranscoding=false、无 TranscodingUrl；HLS master 404。内置 probe 解析 MP4/MOV/M4A、WAV、FLAC、MP3 常见头部，其余格式仅扩展启发，不承诺 FFprobe 全覆盖。不要为修客户端兼容悄悄恢复外部 FFmpeg。
-3. **单二进制与纯中文**：HTML/CSS/JS 用 include_str 编译期嵌入，改 web/ 后必须重新构建；直接改运行中静态文件不会生效。JS 无框架、无构建链，界面文案中文。旧英文 v0.1 UI 已整体替换。
-4. **自动化状态持久化**：SQLite 存 auto_sources、auto_jobs、auto_seen、subtitle_jobs、settings。auto_seen 与任务历史分离：删除 completed/failed 记录不会导致旧 RSS/直链重下；这是有意取舍，若用户真想重新下载应换新 URL/来源或明确设计重置入口。启动把中断的 downloading/working 复位 queued。
-5. **凭据与错误脱敏**：密钥只写不回显；来源快照去掉 bot_token/access_token，ConfiguredSecrets 列隐藏键名不是泄漏；jobs 不返回 headers/真实签名地址；错误里隐藏 Telegram token 与 115 URL。修改字幕站 base 会先清除旧站关联凭据，同请求可输入新值。凭据静态明文在 SQLite，不是保险库；文档明确 LAN 信任与数据目录保护。
-6. **官方接口与边界**：Telegram 仅 Bot API（新帖、管理员权限、云下载约 20MB 可改 Local Bot API）；115 仅官方开放平台 Bearer 文件列表/换地址，不碰分享解析、Cookie、逆向；Assrt/OpenSubtitles 只取文本 SRT 合法接口，不绕过配额。115 token 不自动刷新，官方开放政策可能变化，真实可用性未测，不得把 mock 说成上线保证。
-7. **下载与字幕原子性**：先写 .lumen-任务.part，校验 flush/sync 后唯一目标 rename；失败清理。字幕先 .part 后 rename 不覆盖已有；完成文件丢失后允许重排。OpenSubtitles 下载 CDN 用不带 API Key/Bearer 的独立客户端；Assrt 仅同源 URL 带 token 并节流。
-8. **发布 profile 体积优先**：opt-level z、fat LTO、单 codegen、abort、strip。少量未使用警告尚存，不阻止交付；没有把未验证的 fmt/clippy 或三平台构建说成已通过。
+## 4. 已踩过并已修复的坑（保留教训）
 
-## 5. 已修复的真实坑（回归时优先保留测试）
+- 规范化中间件必须装在路由之前外层 <code>Router::new().fallback_service(app).layer(...)</code>，直接挂内部 app 时大小写或 /emby 路径会先404。
+- SQLite 非重入 std Mutex：worker 的 process_next 曾在持 conn guard 时调用 get_job/list_jobs 再锁同一 DB，完全冻结服务。领取 id 必须先用作用域释放 guard，再调用 DB。explicit offline tests 能暴露；看出“单个任务卡住后整个站超时”要优先怀疑锁。
+- user_data 查询列顺序、ORDER BY 动态重复占位符绑定、显式同时写位置+已播的精确覆盖、删库/扫描并发锁、HLS LRU曾修过但 v0.2 已整体删转码，不要复活旧代码。
+- 通用参数读取 json_str 对空字符串返回 None，而设置需要区分“未提交”和“显式空清除用户名/base”；使用原始 JSON Value。空密钥仍保持旧值，这是有意不对称。
+- 原生 MP4 STREAM/轨道探针是有限 best-effort：MP4/MOV、MP3、WAV、FLAC 等主路径已测；不保证所有编码/异构容器/损坏文件。合成 FLAC 单测字节头曾写错而生产正确，修测试不迁就错数据。未知文件保守、不伪造，媒体兼容靠客户端真实解码。
+- 内嵌轨探测是只读通告，不抽取；不能对外宣称“所有远程资源已解析字幕”。自动字幕仅本地/STRM 真实轨道可抑制站请求。
+- 前端 confirmDialog 必须 openModal（会清 resolver）后再赋 state.modalResolve；之前顺序错导致确认后只关框不执行后端。测试确认必须看后端状态而非 toast 本身。同类：空 title 编辑需要显式 null 才删 config；mobile 窄屏 grid、同 hash 点击关闭抽屉也有修。
+- 脱敏不只快照：Telegram 自定义 base 的 URL 中也有 /bot<token>/，应 rfind/file 或 /bot 提取真实 token；115 signed URL/token 可能在错误描述回显，先替换/隐藏全部 URL。测试断言 ConfiguredSecrets 列键名不是泄漏值，也不要求整个 JSON 不含字面 bot_token。
+- Worker 与来源配置更新共享 SQLite 写入，测试需要足够等待 poll5s/backoff1s/Assrt50ms/下载 idle3s/total30s；旧 automation 偶发两项字幕超时曾重跑通过，没证实具体根因，不放宽断言也不宣称根除所有竞态。要增加稳定性先重复运行/计时日志。
+- v0.2 E2E首次失败因内嵌发行版仍有旧 descriptor HasPassword true，修 dto 两处；测试版本/精确条目数用 fresh DATA_DIR，种子库会额外多 Resume/NextUp 项，测试期望不是产品回归。
+- 临时 DSH 内置浏览器会话曾 boot fetch 后所有 fetch pending，reset 会话重新 open 恢复；真实部署不应把这个工具会话故障误判为应用 bug，但也不能以旧冒烟代替最终重启后的重新验收。
 
-- **规范化中间件顺序**：必须 Router::new().fallback_service(app).layer(normalize_path)，让大小写与 /emby 前缀在选路由前处理；直接 layer 在 app 上会先 404。
-- **SQLite 自死锁（v0.2 严重回归，已修）**：download::process_next 曾持有非可重入 conn 的 std MutexGuard 时调用 get_job→list_jobs 再锁同一连接，整个服务请求与 worker 冻结。修复为持锁时只领取 id，释放 guard 后再查询任务。subtitles::process_next 同样用 claimed 局部变量后释放。新增 DB 操作前检查锁作用域，避免重入。
-- **空字符串参数**：params::json_str 对空串返回 None，导致设置里显式清空 os_username 或 base 被忽略；update_settings 用 raw_string 读取原始 Value::String，仅密钥留空表示保留，用户名空删除、base 空恢复默认，修改 base 清旧凭据。
-- **旧查询字段错位**：user_data_map SELECT 列顺序与 row mapper 必须对应；ORDER BY 表达式含额外用户占位符时要按出现次数绑定参数。不要凭感觉改 SQL 占位符数量。
-- **进度精确覆盖**：同时写 Played 与 PositionTicks 时 set_played 的副作用可能改位置，随后用 set_playback_position_exact 精确落库；接近结尾的自动已播与显式 UserData 语义不同，有测试保护。
-- **扫描/删除竞态**：删除媒体库与扫描须正确加 scan_lock；DB 替换检查库仍存在，迁移自愈孤儿 user_data/items；删库只清索引不删磁盘媒体。v0.1 已修复并有测试，v0.2 核心库 CRUD 继续覆盖。
-- **本地用户 HasPassword**：本地随机密码哈希只是内部产物，不应让 /Users/Public 显示 HasPassword=true；DTO 已显式 false，避免兼容登录客户端误判。
-- **前端确认弹窗失效**：confirmDialog 曾先保存 resolver 再 openModal，后者立即把它置 null，确认按钮关闭但 Promise 永不完成，删除/清空动作没发请求。修复为先 openModal 再保存 resolver，并在真实浏览器确认删除库生效。同类 modal 代码改动需端到端验证副作用，而不只看弹窗关闭。
-- **Telegram 单条坏附件阻塞频道**：曾任一 getFile 失败就返回 Err 不保存 cursor，下轮重复坏消息永远卡住。现逐条 warning、继续、保存 next_offset；token 脱敏。代价是被跳过消息不会自动重新拉取，需新消息或后续显式补偿设计。
-- **115 临时地址过期与泄漏**：poll 时得到的签名 URL 会过期，不能长期作为任务 URL；现内部保存 pick_code（绝不作为 HTTP 头发送），下载时用来源重新换 URL。快照/错误清除真实签名 URL 与 token；逐文件换地址失败仍推进分页。
-- **下载无流超时**：reqwest 默认无总超时，流卡住曾占死单 worker；现 idle 与总 deadline 包裹 send/next，超时清理 part。另有 Content-Length 不完整检测、HTML/JSON 拒绝、大小上限、503 后重试和 tombstone 去重测试。
-- **RSS 伪装成功**：无效 XML/HTML 页曾返回空列表并清空 LastError；parse_feed 现在校验合法 XML 与 rss/feed/RDF 根元素，错误进入来源 LastError。
-- **Assrt 错配/繁简/限流**：剧集不能只按剧名拿第一候选，现查询含 SxxEyy 并严格匹配候选标记；语言读嵌套 lang.langlist 纳入提示，避免繁体写错；请求节流、30900/429 退避回 queued，其他业务错误区分；RAR/7z 不支持明确失败。仍是启发匹配，真实候选质量未测。
-- **重排已完成字幕**：queue_item 若 completed 但输出文件已丢失，应允许回到 queued；文件仍在则跳过，避免重复扣额度。
-- **前端其他审计项**：运行时 4 秒曾显示 0 分钟已改秒/分/小时；编辑 RSS 清空自定义标题需发送 null 才删除；窄屏 admin grid 最小列宽溢出已改单列；动态侧栏点击当前 hash 不触发 hashchange，改委托关闭抽屉。真实浏览器只覆盖部分路径，后续改 UI 仍需冒烟。
-- **环境/工具经验**：无头浏览器同页首屏后 fetch 长期 pending 经 reset session 后恢复，curl/服务正常，不应当成产品死锁；Node 合成 click 触发自动播放 NotAllowedError 是用户手势策略，页面已有中文提示。不要把这些误修成关闭安全策略。
+## 5. 当前验证证据
 
-## 6. 验证现状与未验证清单
+最终验证环境/数字详见 [MEASUREMENTS.md](MEASUREMENTS.md)、[TESTING.md](TESTING.md)：
 
-已实际观察：cargo 单元 28/28；核心 E2E debug 16/16；核心 E2E release fresh 16/16；自动化 mock E2E debug 8/8；真实内置浏览器中文页面、管理台、详情/播放器字幕轨、确认删除落库；Windows x64 GNU release 体积与空载内存；fixture 生成脚本可运行。本地有完整日志/测试脚本可重跑，但不要把开发目录中的 target、.devtools、临时数据库提交。
+- 最终 debug GNU 构建0 warnings；cargo test --locked --lib 39通过；e2e 16通过；automation 8通过；v03 含可选真实内嵌样本9通过（无可选样本预期8），合计72。
+- 真实 headless 浏览器最终验收：中文首页/管理台、新增 mixed 无路径/不扫描、TMDB 表单榜单联动与只写 Key 清除、直链登记默认 link 无下载任务无媒体落盘、链接索引移除/来源/库删除确认真实后端状态、控制台无错误。无截图发布/无跨浏览器像素回归；实际视频触屏手势播放不应当由 JS 合成自动播放拒绝推断坏掉。
+- 最终 release Windows x64 GNU 构建0 warnings、29.42秒（缓存条件）、4,609,024字节=4.3955MiB。启动扫描10项后空载稳定 WorkingSet 9,453,568字节=9.015625MiB，Private 2,834,432=2.703125MiB，peak 9,506,816约9.066MiB。早期读取WS略高是波动；只空载无来源/并发代理/下载/字幕/大规模，别当硬性内存上限。旧 v0.1/v0.2数字是历史。
+- 本地最终 release 二进制可保留在被忽略的 dist/；GitHub Actions 未触发，仓库尚无正式发布资产。不要声称 Linux/macOS 已实测。
 
-未观察/未保证：GitHub Actions 尚未运行；Linux/macOS 未本地实编；release 自动化未单独重跑；真实官方 Emby 客户端及其他第三方客户端未联调；115 官方当前申请可用性、token 刷新、真实目录/限流未联调；Telegram 真实频道与自建 Local Bot API 大文件未联调；OpenSubtitles/Assrt 真实账号、额度、返回格式与匹配质量未联调；活跃下载/并发/大库内存峰值未测；浏览器只做有限冒烟，没有完整表单矩阵与移动视觉回归。仓库目前无正式工作流 Release，README 已如实说明。
+## 6. 本地开发、维护与发布注意
 
-## 7. 后续优先级建议
+- 标准工具链命令见 [BUILD.md](BUILD.md)。Windows 本次特殊用 LLVM-MinGW GNU + 系统 UCRT 运行时，无 MinGW 运行 DLL 依赖；官方推荐普通开发机 MSVC 或 Linux/mac 对应工具链。不要将本机开发路径/下载的离线工具链写进产品配置。
+- 改动顺序：先改源码/测试；cargo test；cargo build debug；停旧进程重启；用新 DATA_DIR 跑三套件与必要真实浏览器；cargo build --release --locked；测版本/体积/占用；更新 CHANGELOG/docs/version/UI断言；推 GitHub 核验；最后清理临时构建目录。服务停机用 Ctrl+C/受控信号，Windows exe 锁需先停再重建。LUMEN_DATA_DIR 默认自动创建，不要在仓库数据目录运行正式实例；不要推 target/.devtools/data/.dsh-browser/dist 等。
+- 无本地 .git 的一次性交付通过 MCP 推文件；以后维护者可直接 git clone。GitHub MCP授权是交互会话内用户授权，过期需重新授权，不绕凭据。先查询远端已存在路径/提交避免覆盖并发远端更改。README/docs 中内部链接均相对仓库，不依赖本机绝对路径。
+- CI release 文件已有质量/标签策略，但推送到 GitHub 不证明 Actions 执行。真实启用 Release 前需用有权限账号 push 标签 vX.Y.Z 或手动 dispatch，观察工作流并核验产物/SHA256；本次没有发布正式二进制资产，只声称脚本配置和本地 release 结果。外部依赖更新后先重新跑离线套件与 release，再评估锁文件/许可。
 
-1. 先让 GitHub Actions 真正跑起来：检查三平台编译与两个集成分片，修真实失败，再把已验证徽章/Release 写回文档。只有实际成功后才能称 CI 通过。
-2. 真实客户端矩阵：用用户常用 Emby 客户端抓请求，优先补影响播放/浏览的高频缺口；保持无转码边界，必要时用客户端原生能力或用户预先准备兼容编码文件。
-3. 真实上游验收：先测 Telegram 小频道，再测 115 官方 token（若服务仍开放），最后字幕账号。保留错误脱敏与限流，不因联调方便改用非官方抓取。115 若需刷新 token，应设计官方 OAuth 回调/安全存储，不把 refresh token 暴露给前端。
-4. 自动化健壮性：可选定时重试策略、取消运行中任务、已跳过 Telegram 消息的人工补偿、下载内容嗅探/更多格式、队列并发与公平性；任何改动保持单 worker 数据库锁安全与原子文件语义。
-5. 字幕质量：更细候选评分、简繁偏好、真实 API 返回适配、可选内嵌文本字幕提取（会引入新解析成本，需权衡体积/内存），仍不做自动翻译或帧率猜测当默认。
-6. 安全与运维：若扩展出公网/多用户需求，必须先做真实登录、会话与 CSRF/SSRF 防护和 HTTPS 终止指引；当前不要用“已经免登录”掩盖 LAN 管理面风险。可补结构化健康检查、优雅关闭、Windows 服务/Linux systemd 示例、备份恢复文档。
-7. 工程卫生：清理未使用 import/dead_code 警告与 Cargo 依赖特性残留，评估 CI fmt/clippy；保持单元/协议/自动化回归全绿，release 重测后同步更新 MEASUREMENTS 与 README 数字。
+## 7. 下一步优先级（未做，不等于已实现）
 
-## 8. 接手注意事项
+1. **在真实 CI 运行首次验证**，修平台条件编译/链接问题并产出正式签名/校验和资产；三平台包管理/运行文档；真实客户端矩阵（至少常见 Emby 网页替代客户端、Android/TV、Apple 生态、Kodi 插件等），记录协议缺失请求而不是泛称兼容。
+2. **真实服务只读验收**：用使用者自己的 TMDB Key 与授权资源验证榜单语言/地区、限流、真实 115 开放平台可用性与 token 刷新（目前未实现 refresh_token 自动轮换，过期需重配；还有政策变化风险），真实 Bot 频道大附件/自建 Local Bot API，真实字幕站额度/候选。不要在仓库/日志泄露 key、signed URL、私人消息。
+3. **链接生态深度**：多个资源自动归并剧集/专辑、按来源选择不同库策略、播放上游失效时按需刷新与 circuit breaker、代理并发限流/背压/头尾元数据与带宽内存基准；为纯链接库设计可直接检索 TMDB 目录并关联合法来源的 UI 流程，而非自动生成虚构资源。TMDB 电视榜目前作为目录缓存，不要夸大成自动匹配所有 TV 链接的剧集层级。
+4. **本地扫描进一步增量化和压力基准**：显式下载成功或本地库改动仍可能触发整库 scan；v0.3 降低的是远程登记/新链接/字幕的常见路径开销，未完成超大媒体库单文件变更的完全增量探测或全规模压测。可加按目录变更检测、分页限速、文件复用；不要为了性能伪造准确度。内嵌字幕可考虑安全只读提取或客户端兼容，但必须保持不做远程整片下载原则。
+5. **增强可维护性与安全**：自动化测试重复运行/偶发超时定位、更多属性/并发测试、对 SQLite 明文凭据提供可选 OS 密钥存储、备份迁移与诊断导出（严格脱敏）；考虑给 LAN-open 加默认关闭的可选管理口令以服务不完全可信局域网，但这与用户当前免账号偏好冲突，不应擅自强制。SubHD/豆瓣只有确认官方许可自助接口才重评；不靠爬虫硬接。
+6. **保留范围纪律**：不重新引入转码/FFmpeg运行时/HLS、不绕过 DRM/付费/反爬、不把网页文案改回多语言默认。先保持轻依赖、低写盘、可诚实测量的指标，再谈扩张。
 
-- 以源码与真实测试为事实来源；旧 docs/research 及 v0.1 摘要是历史，不应恢复转码、FFmpeg 子进程、登录管理或旧英文 UI。
-- 文档中的实测值、已验证范围、未验证项要分开写；外部账号或 Actions 未跑就不要写“已通过/已认证/正式发布”。
-- 不要把真实 token、密码、带签名 URL、SQLite 生产数据或临时构建目录推送到 GitHub。测试 mock 的假 token 仅用于测试，真实用户凭据不应出现在 issue/文档。
-- 修改核心契约后同步更新 tests、README、AUTOMATION/COMPATIBILITY/TESTING/HANDOFF；HANDOFF 记录为什么这样选和踩过什么坑，比只列文件名更有价值。
+## 8. 新会话建议开场
+
+先读 README、本页、COMPATIBILITY、AUTOMATION、当前源码和测试；检查真实远端分支/工作流状态/现有运行进程，不要相信旧对话里的 PID、临时授权或「最新版」记忆。目标是理解现有架构后做增量改动并给出可复现验证。对用户汇报用中文、直接给结论与限制；技术决策自己评估，不要要求非程序员用户替你选框架/模块。保留原创归属、第三方许可与 TMDB 归因。
