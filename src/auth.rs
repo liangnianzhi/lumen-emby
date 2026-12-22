@@ -1,15 +1,14 @@
 //! Authentication, request normalization and account/session endpoints.
-use crate::db::verify_password;
 use crate::dto::{public_user_dto, session_info_dto, user_dto};
 use crate::error::{AppError, AppResult};
 use crate::models::{AuthSession, PlaySession, User};
-use crate::params::{ci_get, json_get_ci, json_str, parse_bool, QueryMap};
+use crate::params::{ci_get, parse_bool, QueryMap};
 use crate::state::AppState;
 use crate::timeutil::{format_iso8601, now_unix};
 use crate::util::{hash_token, new_access_token, parse_emby_auth_header, random_hex, token_from_headers};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -57,13 +56,6 @@ pub async fn normalize_path(mut req: Request, next: Next) -> Response {
         }
     }
     next.run(req).await
-}
-
-fn is_public(path: &str) -> bool {
-    matches!(path,
-        "/" | "/health" | "/favicon.ico" | "/web" | "/web/index.html" | "/web/app.css" | "/web/app.js" | "/web/manifest.json"
-        | "/system/info/public" | "/system/ping" | "/users/public" | "/users/authenticatebyname" | "/users/authenticate"
-    )
 }
 
 fn query_token(uri: &Uri) -> Option<String> {

@@ -17,7 +17,6 @@ use std::sync::Arc;
 fn require_admin(ctx: &AuthCtx) -> AppResult<()> { if ctx.is_admin() { Ok(()) } else { Err(AppError::Forbidden("仅管理员可管理自动化".into())) } }
 fn body_value(body: &Bytes) -> AppResult<Value> { if body.is_empty() { return Ok(json!({})); } serde_json::from_slice(body).map_err(|_| AppError::BadRequest("请求体必须是 JSON".into())) }
 fn db_err(e: impl std::fmt::Display) -> AppError { AppError::Internal(format!("automation api database: {e}")) }
-fn has_secret(config: &Value, key: &str) -> bool { config.get(key).and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false) }
 
 fn sanitize_source(s: &Source) -> Value {
     let mut config = s.config.clone();
@@ -57,7 +56,12 @@ fn settings_view(state: &Arc<AppState>) -> Value {
         "AutoSubtitles": get("auto_subtitles") == "1",
         "PollSeconds": state.config.automation_poll_secs,
         "MaxDownloadMiB": state.config.max_download_bytes / 1048576,
-        "DefaultLanguages": state.config.subtitle_languages.join(",")
+        "DefaultLanguages": state.config.subtitle_languages.join(","),
+        "TmdbApiKeyConfigured": !get("tmdb_api_key").trim().is_empty(),
+        "TmdbLanguage": if get("tmdb_language").is_empty() { "zh-CN".to_string() } else { get("tmdb_language") },
+        "TmdbRegion": get("tmdb_region"),
+        "TmdbApiBase": get("tmdb_api_base"),
+        "TmdbImageBase": get("tmdb_image_base")
     })
 }
 
@@ -67,6 +71,9 @@ fn automation_view(state: &Arc<AppState>) -> AppResult<Value> {
         "Jobs": list_jobs(&state.db, 150)?.iter().map(sanitize_job).collect::<Vec<_>>(),
         "Subtitles": list_subtitle_jobs(&state.db)?,
         "Settings": settings_view(state),
+        "Links": crate::links::links_overview(&state.db, 150)?,
+        "Catalog": crate::catalog::list_entries(&state.db, 200)?,
+        "LinkCounts": crate::links::link_counts(&state.db)?,
         "Counts": automation_counts(&state.db)?
     }))
 }
@@ -84,7 +91,13 @@ fn validate_config(state: &AppState, kind: &str, config: &Value) -> Result<(), S
         "url" => { let u = text("url"); check_url(&u)?; if u.chars().count() > 4096 { return Err("链接过长".into()); } }
         "telegram" => { if text("bot_token").is_empty() { return Err("请填写 Telegram Bot Token".into()); } if text("chat_id").is_empty() { return Err("请填写频道 Chat ID（例如 -1001234567890）".into()); } let b = text("api_base"); if !b.is_empty() { check_url(&b)?; } }
         "cloud115" => { if text("access_token").is_empty() { return Err("请填写 115 开放平台访问令牌".into()); } let b = text("api_base"); if !b.is_empty() { check_url(&b)?; } }
-        _ => return Err("来源类型只支持 rss、url、telegram 或 cloud115".into()),
+        "tmdb" => {
+            let media_type = text("media_type"); if !matches!(media_type.as_str(), "movie" | "tv") { return Err("目录类型只支持电影 movie 或剧集 tv".into()); }
+            let chart = text("chart"); if !matches!(chart.as_str(), "trending_day" | "trending_week" | "popular" | "top_rated" | "now_playing" | "upcoming" | "on_the_air" | "airing_today") { return Err("不支持的 TMDB 榜单".into()); }
+            if (media_type == "movie" && matches!(chart.as_str(), "on_the_air" | "airing_today")) || (media_type == "tv" && matches!(chart.as_str(), "now_playing" | "upcoming")) { return Err("该榜单不适用于所选目录类型".into()); }
+            if let Some(pages) = config.get("pages").and_then(Value::as_u64) { if !(1..=3).contains(&pages) { return Err("榜单页数应为 1–3".into()); } }
+        }
+        _ => return Err("来源类型只支持 rss、atom、url、telegram、cloud115 或 tmdb".into()),
     }
     let _ = state; Ok(())
 }
@@ -98,13 +111,13 @@ pub async fn create_source(State(state): State<Arc<AppState>>, Extension(ctx): E
     let name = json_str(&value, "name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| AppError::BadRequest("请填写来源名称".into()))?;
     if name.chars().count() > 80 { return Err(AppError::BadRequest("来源名称不能超过 80 个字符".into())); }
     let lib_id = json_str(&value, "target_library_id").or_else(|| json_str(&value, "targetLibraryId")).unwrap_or_default();
-    if state.db.get_library(&lib_id)?.is_none() { return Err(AppError::BadRequest("请选择已存在的目标媒体库".into())); }
+    if kind != "tmdb" && state.db.get_library(&lib_id)?.is_none() { return Err(AppError::BadRequest("请选择已存在的目标媒体库".into())); }
     let config = value.get("config").cloned().unwrap_or_else(|| json!({}));
     if !config.is_object() { return Err(AppError::BadRequest("config 必须是对象".into())); }
     let config: Value = config.as_object().unwrap().iter().filter(|(k, _)| !k.ends_with("_configured")).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_,_>>().into();
     validate_config(&state, &kind, &config).map_err(AppError::BadRequest)?;
     let now = now_unix();
-    let source = Source { id: random_hex(12), kind, name, config, enabled: json_bool(&value, "enabled").unwrap_or(true), target_library_id: Some(lib_id), cursor: None, created_at: now, last_poll_at: None, last_error: None };
+    let source = Source { id: random_hex(12), kind: kind.clone(), name, config, enabled: json_bool(&value, "enabled").unwrap_or(true), target_library_id: if kind == "tmdb" { None } else { Some(lib_id) }, cursor: None, created_at: now, last_poll_at: None, last_error: None };
     save_source(&state.db, &source)?;
     let worker = state.clone(); let id = source.id.clone();
     if source.enabled { tokio::spawn(async move { let _ = poll_source(&worker, &id).await; }); }
@@ -118,7 +131,7 @@ pub async fn update_source(State(state): State<Arc<AppState>>, Extension(ctx): E
     let value = body_value(&body)?;
     if let Some(name) = json_str(&value, "name") { let name = name.trim().to_string(); if name.is_empty() || name.chars().count() > 80 { return Err(AppError::BadRequest("来源名称长度应为 1–80 个字符".into())); } source.name = name; }
     if let Some(enabled) = json_bool(&value, "enabled") { source.enabled = enabled; }
-    if let Some(lib) = json_str(&value, "target_library_id").or_else(|| json_str(&value, "targetLibraryId")) { if state.db.get_library(&lib)?.is_none() { return Err(AppError::BadRequest("目标媒体库不存在".into())); } source.target_library_id = Some(lib); }
+    if let Some(lib) = json_str(&value, "target_library_id").or_else(|| json_str(&value, "targetLibraryId")) { if source.kind == "tmdb" { if lib.is_empty() { source.target_library_id = None; } } else { if state.db.get_library(&lib)?.is_none() { return Err(AppError::BadRequest("目标媒体库不存在".into())); } source.target_library_id = Some(lib); } }
     if let Some(incoming) = value.get("config") {
         let Some(incoming) = incoming.as_object() else { return Err(AppError::BadRequest("config 必须是对象".into())); };
         let mut merged = source.config.as_object().cloned().unwrap_or_default();
@@ -147,6 +160,19 @@ pub async fn poll_now(State(state): State<Arc<AppState>>, Extension(ctx): Extens
     require_admin(&ctx)?;
     if get_source(&state.db, &id)?.is_none() { return Err(AppError::NotFound("来源不存在".into())); }
     Ok(Json(poll_source(&state, &id).await))
+}
+
+/// DELETE /Lumen/Admin/Links/{ItemId} — removes the virtual item and its opaque target, never media on other hosts.
+pub async fn delete_link(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>, Path(id): Path<String>) -> AppResult<axum::http::StatusCode> {
+    require_admin(&ctx)?;
+    if !crate::links::remove_link(&state.db, &id)? { return Err(AppError::NotFound("链接条目不存在或不是链接条目".into())); }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// DELETE /Lumen/Admin/Catalog — clears only cached TMDB entries; subscriptions remain and refill on the next poll.
+pub async fn clear_catalog(State(state): State<Arc<AppState>>, Extension(ctx): Extension<AuthCtx>) -> AppResult<Json<Value>> {
+    require_admin(&ctx)?;
+    Ok(Json(json!({"Removed": crate::catalog::clear_entries(&state.db)?})))
 }
 
 /// POST /Lumen/Admin/Jobs/{Id}/Retry
@@ -213,7 +239,8 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     };
     let clear_os = json_bool(&value, "clear_opensubtitles").unwrap_or(false);
     let clear_assrt = json_bool(&value, "clear_assrt").unwrap_or(false);
-    // Validate both URLs before mutating any stored setting, so a bad request cannot leave half a configuration.
+    let clear_tmdb = json_bool(&value, "clear_tmdb").unwrap_or(false);
+    // Validate all origin overrides before mutating any stored setting, so a bad request cannot leave half a configuration.
     let parse_base = |field: &str| -> AppResult<Option<String>> {
         match raw_string(field) {
             None => Ok(None),
@@ -228,6 +255,18 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     };
     let os_base = parse_base("os_api_base")?;
     let assrt_base = parse_base("assrt_api_base")?;
+    let tmdb_base = parse_base("tmdb_api_base")?;
+    let tmdb_image_base = parse_base("tmdb_image_base")?;
+    let tmdb_key = json_str(&value, "tmdb_api_key").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(v) = &tmdb_key { if v.chars().count() > 256 { return Err(AppError::BadRequest("TMDB API Key 过长".into())); } }
+    let mut tmdb_locale: Vec<(&str, Option<String>)> = Vec::new();
+    for key in ["tmdb_language", "tmdb_region"] {
+        if let Some(raw) = raw_string(key) {
+            let v = raw.trim().to_string();
+            if !v.is_empty() && (v.chars().count() > 24 || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) { return Err(AppError::BadRequest("语言或地区代码格式无效".into())); }
+            tmdb_locale.push((key, if v.is_empty() { None } else { Some(v) }));
+        }
+    }
     let delete_keys = |keys: &[&str]| -> AppResult<()> {
         let c = db.conn.lock().map_err(|_| db_err("lock poisoned"))?;
         for k in keys { c.execute("DELETE FROM settings WHERE key=?1", params![k]).map_err(db_err)?; }
@@ -235,6 +274,15 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     };
     if clear_os { delete_keys(&["os_api_key", "os_username", "os_password", "os_api_base"])?; }
     if clear_assrt { delete_keys(&["assrt_token", "assrt_api_base"])?; }
+    if clear_tmdb { delete_keys(&["tmdb_api_key", "tmdb_api_base", "tmdb_image_base", "tmdb_language", "tmdb_region"])?; }
+    if let Some(new_base) = tmdb_base {
+        let old_base = db.get_setting("tmdb_api_base")?.unwrap_or_default().trim().trim_end_matches('/').to_string();
+        if new_base != old_base { delete_keys(&["tmdb_api_key"])?; }
+        if new_base.is_empty() { delete_keys(&["tmdb_api_base"])?; } else { db.set_setting("tmdb_api_base", &new_base)?; }
+    }
+    if let Some(new_base) = tmdb_image_base {
+        if new_base.is_empty() { delete_keys(&["tmdb_image_base"])?; } else { db.set_setting("tmdb_image_base", &new_base)?; }
+    }
     if let Some(new_base) = os_base {
         let old_base = db.get_setting("os_api_base")?.unwrap_or_default().trim().trim_end_matches('/').to_string();
         if new_base != old_base { delete_keys(&["os_api_key", "os_username", "os_password"])?; }
@@ -250,5 +298,7 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     if let Some(v) = json_str(&value, "assrt_token") { let v = v.trim(); if !v.is_empty() { db.set_setting("assrt_token", v)?; } }
     if let Some(v) = raw_string("os_username") { let v = v.trim(); if v.is_empty() { delete_keys(&["os_username"])?; } else { db.set_setting("os_username", v)?; } }
     if let Some(auto) = json_bool(&value, "auto_subtitles") { db.set_setting("auto_subtitles", if auto { "1" } else { "0" })?; }
+    if let Some(v) = &tmdb_key { db.set_setting("tmdb_api_key", v)?; }
+    for (key, v) in tmdb_locale { if let Some(v) = v { db.set_setting(key, &v)?; } else { delete_keys(&[key])?; } }
     Ok(Json(automation_view(&state)?))
 }

@@ -178,7 +178,7 @@ fn stored_stream_dto(s: &StoredStream) -> Value {
         "AverageFrameRate": s.average_frame_rate,
         "AspectRatio": s.aspect_ratio,
         "VideoRange": if s.stream_type == "Video" { Some("SDR") } else { None },
-        "IsTextSubtitleStream": false,
+        "IsTextSubtitleStream": s.stream_type == "Subtitle" && matches!(s.codec.as_deref(), Some("subrip" | "mov_text" | "ass" | "ssa" | "vtt" | "webvtt")),
         "SupportsExternalStream": false
     });
     if s.stream_type == "Video" {
@@ -187,13 +187,14 @@ fn stored_stream_dto(s: &StoredStream) -> Value {
     v
 }
 
-/// Build the combined media streams list: audio/video tracks from ffprobe plus servable external subtitles.
+/// Build the combined media streams list: container tracks (including detected embedded subtitles)
+/// plus servable external subtitle sidecars. Embedded tracks are advertised for direct-play demuxers;
+/// they intentionally have no DeliveryUrl because this build does not extract them.
 pub fn media_streams_dto(item: &StoredItem, token: Option<&str>) -> Vec<Value> {
     let Some(media) = &item.media else { return Vec::new(); };
     let mut streams: Vec<Value> = Vec::new();
     for s in &media.streams {
-        // Embedded subtitles are not advertised until extraction is implemented; external tracks are appended below.
-        if s.stream_type == "Subtitle" { continue; }
+        if s.stream_type == "Subtitle" && s.codec.is_none() { continue; }
         streams.push(stored_stream_dto(s));
     }
     for sub in &media.subtitles {
@@ -268,15 +269,15 @@ pub fn media_source_dto(state: &AppState, item: &StoredItem, token: Option<&str>
     let default_audio = media.default_audio_stream_index();
     let default_sub = media.subtitles.iter().find(|s| s.is_default).map(|s| s.index);
     let direct_url = direct_stream_url(item, token, opts.device_id.as_deref());
-    // Stored item types are Movie/Episode/...; the playable media kind lives in media_type.
-    // v0.2 is a direct-play-only media center: no transcode engine or HLS advertisement.
-    let mut v = json!({
+    let remote = media.link_id.is_some();
+    // Link-backed sources keep the Lumen stream route (which relays bytes); no upstream URL or credential is returned.
+    let v = json!({
         "Id": item.id,
-        "Path": crate::util::clean_path(std::path::Path::new(&media.path)),
-        "Protocol": "File",
+        "Path": if remote { direct_url.clone().unwrap_or_default() } else { crate::util::clean_path(std::path::Path::new(&media.path)) },
+        "Protocol": if remote { "Http" } else { "File" },
         "Type": "Default",
         "Container": media.container,
-        "Size": media.size_bytes,
+        "Size": if remote && media.size_bytes <= 0 { Value::Null } else { json!(media.size_bytes) },
         "Name": item.name,
         "SortName": item.sort_name,
         "RunTimeTicks": if item.runtime_ticks.unwrap_or(0) > 0 { item.runtime_ticks } else if media.duration_ticks > 0 { Some(media.duration_ticks) } else { None },
@@ -289,7 +290,7 @@ pub fn media_source_dto(state: &AppState, item: &StoredItem, token: Option<&str>
         "SupportsTranscoding": false,
         "DirectStreamUrl": direct_url,
         "AddApiKeyToDirectStreamUrl": false,
-        "IsRemote": false,
+        "IsRemote": remote,
         "HasMixedProtocols": false,
         "ReadAtNativeFramerate": false,
         "ItemId": item.id,
@@ -404,7 +405,7 @@ fn item_dto_inner(state: &AppState, item: &StoredItem, user_data: Option<&UserIt
         "ParentBackdropItemId": parent_backdrop_id,
         "ParentBackdropImageTags": if parent_backdrop_id.is_some() { json!(backdrop_tags) } else { Value::Null },
         "DateCreated": format_iso8601(item.date_created),
-        "LocationType": if media.is_some() { "FileSystem" } else { "Virtual" },
+        "LocationType": if media.and_then(|m| m.link_id.as_ref()).is_some() { "Remote" } else if media.is_some() { "FileSystem" } else { "Virtual" },
         "MediaSources": media_sources.clone().map(|s| vec![s]).unwrap_or_default(),
         "MediaStreams": media_streams,
         "HasSubtitles": has_subtitles,

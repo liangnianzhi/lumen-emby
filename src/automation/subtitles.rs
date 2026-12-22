@@ -1,8 +1,8 @@
 //! On-demand subtitle acquisition from official provider APIs. Only text SRT is accepted; archives
 //! are unpacked in memory with strict size limits. No provider is scraped and no subtitle is overwritten.
-use super::{api_client, get_subtitle_job, list_subtitle_jobs, SubtitleJob};
+use super::{api_client, get_subtitle_job, SubtitleJob};
 use crate::error::{AppError, AppResult};
-use crate::models::StoredItem;
+use crate::models::{StoredItem, SubtitleTrack};
 use crate::scanner::scan_library;
 use crate::state::AppState;
 use crate::timeutil::now_unix;
@@ -29,8 +29,11 @@ pub fn configured_providers(state: &AppState) -> Vec<&'static str> {
     v
 }
 
+fn chinese_language(language: Option<&str>) -> bool {
+    language.map(|l| { let l = l.trim().to_ascii_lowercase(); l.starts_with("zh") || matches!(l.as_str(), "chi" | "zho" | "chs" | "cht" | "chinese") }).unwrap_or(false)
+}
 fn has_chinese_subtitle(item: &StoredItem) -> bool {
-    item.media.as_ref().map(|m| m.subtitles.iter().any(|s| s.language.as_deref().map(|l| { let l = l.to_ascii_lowercase(); l.starts_with("zh") || l == "chi" || l == "zho" || l == "chs" || l == "cht" }).unwrap_or(false))).unwrap_or(false)
+    item.media.as_ref().map(|m| m.subtitles.iter().any(|s| chinese_language(s.language.as_deref())) || m.streams.iter().any(|s| s.stream_type.eq_ignore_ascii_case("Subtitle") && chinese_language(s.language.as_deref()))).unwrap_or(false)
 }
 
 /// Queue subtitle lookups for local video items that still have no Chinese external subtitle.
@@ -70,13 +73,49 @@ pub fn queue_item(db: &crate::db::Db, item_id: &str, provider: &str, languages: 
     Ok(changed > 0)
 }
 
-pub fn auto_queue_after_download(state: &Arc<AppState>, library_id: &str) {
+pub fn auto_queue_after_download(state: &Arc<AppState>, library_id: &str, downloaded: &Path) {
     if setting(state, "auto_subtitles").trim() != "1" { return; }
-    for provider in configured_providers(state) {
-        match queue_missing_in(state, provider, None, Some(library_id)) { Ok(n) if n > 0 => log::info!("自动字幕：为 {n} 个视频排队（{provider}）"), Err(e) => log::warn!("自动字幕排队失败：{e}"), _ => {} }
+    // Only the freshly completed item is considered. Earlier no-match results elsewhere in this
+    // library stay terminal, so background downloading never turns into a whole-library retry loop.
+    let payloads: Vec<String> = {
+        let Ok(c) = state.db.conn.lock() else { return; };
+        let Ok(mut st) = c.prepare("SELECT payload FROM items WHERE library_id=?1 AND item_type IN ('Movie','Episode')") else { return; };
+        let Ok(rows) = st.query_map([library_id], |r| r.get::<_,String>(0)) else { return; };
+        rows.filter_map(Result::ok).collect()
+    };
+    let langs = state.config.subtitle_languages.join(",");
+    let mut matched = 0usize;
+    for payload in payloads {
+        let Ok(item) = serde_json::from_str::<StoredItem>(&payload) else { continue; };
+        let Some(media) = item.media.as_ref() else { continue; };
+        if Path::new(&media.path) != downloaded || has_chinese_subtitle(&item) { continue; }
+        matched += 1;
+        for provider in configured_providers(state) {
+            match queue_item(&state.db, &item.id, provider, &langs) {
+                Ok(true) => log::info!("自动字幕：为新媒体条目排队（{provider}）"),
+                Ok(false) => {}
+                Err(e) => log::warn!("自动字幕排队失败（{provider}）：{e}"),
+            }
+        }
     }
+    if matched == 0 { log::warn!("自动字幕：未能定位刚下载的媒体条目"); }
 }
 
+/// Optional automatic lookup when a new link-backed video is registered (never for audio).
+/// Only the new item is considered, so feed polling does not rescan the whole library.
+pub fn auto_queue_after_link(state: &Arc<AppState>, item_id: &str, library_id: &str) {
+    if setting(state, "auto_subtitles").trim() != "1" { return; }
+    let Ok(Some(item)) = state.db.get_item(item_id) else { return; };
+    if item.library_id != library_id || item.media.is_none() || has_chinese_subtitle(&item) { return; }
+    let langs = state.config.subtitle_languages.join(",");
+    for provider in configured_providers(state) {
+        match queue_item(&state.db, item_id, provider, &langs) {
+            Ok(true) => log::info!("自动字幕：为新增链接条目排队（{provider}）"),
+            Ok(false) => {}
+            Err(e) => log::warn!("自动字幕排队失败（{provider}）：{e}"),
+        }
+    }
+}
 pub async fn process_next(state: &Arc<AppState>) -> AppResult<()> {
     // Release the non-reentrant SQLite guard before loading the job details (get_subtitle_job locks it).
     let claimed: Option<String> = {
@@ -96,7 +135,16 @@ pub async fn process_next(state: &Arc<AppState>) -> AppResult<()> {
         Ok(Fetched::Saved { path, language }) => {
             finish(&state.db, &job.id, "completed", None, Some(&path), Some(&language))?;
             log::info!("字幕已保存：{}", path);
-            if let Err(e) = scan_library(state, &item.library_id).await { log::warn!("字幕入库后重新扫描失败：{e}"); }
+            if item.is_remote() {
+                // Remote links have no local video directory. Keep only the tiny text sidecar in the
+                // data directory and update the virtual item's metadata in place (no media-library scan).
+                let mut updated = item.clone();
+                if let Some(media) = updated.media.as_mut() {
+                    let next = media.streams.iter().map(|s| s.index).chain(media.subtitles.iter().map(|s| s.index)).max().unwrap_or(-1) + 1;
+                    media.subtitles.push(SubtitleTrack { index: next, path: path.clone(), format: "srt".into(), language: Some(language.clone()), title: Some(if job.provider == "assrt" { "Assrt 中文字幕".into() } else { "OpenSubtitles 中文字幕".into() }), is_default: media.subtitles.is_empty(), is_forced: false, etag: random_hex(8) });
+                    state.db.upsert_item(&updated)?;
+                }
+            } else if let Err(e) = scan_library(state, &item.library_id).await { log::warn!("字幕入库后重新扫描失败：{e}"); }
         }
         Ok(Fetched::NotFound(reason)) => { finish(&state.db, &job.id, "not_found", Some(&reason), None, None)?; }
         Err(message) => {
@@ -146,10 +194,18 @@ async fn fetch_one(state: &Arc<AppState>, item: &StoredItem, job: &SubtitleJob) 
     let text = decode_text(&srt).map_err(|e| format!("字幕解码失败：{e}"))?;
     validate_srt(&text)?;
     let language = normalize_language(&suggested_language);
-    let video = plain_path(item).ok_or_else(|| "媒体文件路径缺失".to_string())?;
-    let dir = video.parent().ok_or_else(|| "媒体文件目录无效".to_string())?;
-    let stem = video.file_stem().and_then(|s| s.to_str()).ok_or_else(|| "媒体文件名无效".to_string())?;
-    let dest = dir.join(format!("{stem}.{language}.srt"));
+    let remote = item.is_remote();
+    let dest = if remote {
+        let dir = state.config.data_dir.join("subtitles");
+        tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("无法创建字幕目录：{e}"))?;
+        dir.join(format!("{}.{language}.srt", item.id))
+    } else {
+        let video = plain_path(item).ok_or_else(|| "媒体文件路径缺失".to_string())?;
+        let dir = video.parent().ok_or_else(|| "媒体文件目录无效".to_string())?;
+        let stem = video.file_stem().and_then(|s| s.to_str()).ok_or_else(|| "媒体文件名无效".to_string())?;
+        dir.join(format!("{stem}.{language}.srt"))
+    };
+    let dir = dest.parent().ok_or_else(|| "字幕保存目录无效".to_string())?;
     if !dest.exists() {
         let tmp = dir.join(format!(".lumen-sub-{}.part", random_hex(6)));
         tokio::fs::write(&tmp, text.as_bytes()).await.map_err(|e| format!("无法写入字幕：{e}"))?;

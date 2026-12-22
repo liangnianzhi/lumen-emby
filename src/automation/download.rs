@@ -85,7 +85,7 @@ pub async fn process_next(state: &Arc<AppState>) -> AppResult<()> {
             log::info!("下载完成「{}」：{} 字节 → {}", job.title, bytes, path.display());
             if let Some(lib) = job.target_library_id.as_deref() {
                 if let Err(e) = scan_library(state, lib).await { log::warn!("下载完成但媒体库索引失败：{e}"); }
-                super::subtitles::auto_queue_after_download(state, lib);
+                super::subtitles::auto_queue_after_download(state, lib, &path);
             }
         }
         Err(message) => {

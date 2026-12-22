@@ -11,6 +11,7 @@ use crate::util::{content_disposition_attachment, encode_url_component, parse_ra
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
+use futures_util::StreamExt;
 use axum::response::Response;
 use axum::{Extension, Json};
 use serde_json::{json, Value};
@@ -24,7 +25,47 @@ fn response_builder(status: StatusCode) -> axum::http::response::Builder { Respo
 async fn serve_direct(state: &AppState, item_id: &str, method: &Method, headers: &HeaderMap, attachment: bool) -> AppResult<Response> {
     let item = state.db.get_item(item_id)?.ok_or_else(|| AppError::NotFound("Item not found".into()))?;
     let media = item.media.as_ref().ok_or_else(|| AppError::NotFound("Item has no playable media".into()))?;
+    if let Some(link_id) = media.link_id.as_deref() { return serve_link_media(&state, &item, media, link_id, method, headers, attachment).await; }
     serve_media_file(&item, media, method, headers, attachment).await
+}
+
+/// Relay a link-backed stream directly from its current upstream URL. Nothing is written to disk;
+/// ranges and upstream status are forwarded so Emby clients can seek exactly as with a local file.
+async fn serve_link_media(state: &AppState, item: &StoredItem, media: &MediaFile, link_id: &str, method: &Method, headers: &HeaderMap, attachment: bool) -> AppResult<Response> {
+    use std::sync::OnceLock;
+    static REMOTE_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = REMOTE_CLIENT.get_or_init(|| reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .user_agent(concat!("Lumen/", env!("CARGO_PKG_VERSION")))
+        .build().unwrap_or_else(|_| reqwest::Client::new()));
+    let resolved = crate::links::resolve_link(state, link_id).await.map_err(|_| AppError::Unavailable("远端链接已失效或来源已删除，请重新轮询或配置来源".into()))?;
+    let upstream_method = if method == Method::HEAD { reqwest::Method::HEAD } else { reqwest::Method::GET };
+    let mut request = client.request(upstream_method, &resolved.url).header(reqwest::header::ACCEPT, "*/*");
+    for (k, v) in &resolved.headers { request = request.header(k, v); }
+    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) { request = request.header(reqwest::header::RANGE, range); }
+    let upstream = match request.send().await {
+        Ok(r) => r,
+        Err(e) => { log::warn!("remote link relay: upstream request failed ({})", e.is_timeout()); return Err(AppError::Unavailable("远端媒体暂时不可用，请稍后重试".into())); }
+    };
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if !(status.is_success() || status == StatusCode::RANGE_NOT_SATISFIABLE) {
+        return Err(AppError::Unavailable(format!("远端媒体返回 HTTP {}", status.as_u16())));
+    }
+    let mut out = response_builder(status)
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header("x-content-type-options", "nosniff");
+    for name in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES, header::ETAG, header::LAST_MODIFIED] {
+        if let Some(v) = upstream.headers().get(&name) { out = out.header(name, v); }
+    }
+    if attachment {
+        let filename = format!("{}.{}", item.name, media.container.trim_start_matches('.'));
+        out = out.header(header::CONTENT_DISPOSITION, content_disposition_attachment(&filename));
+    }
+    if method == Method::HEAD || status == StatusCode::RANGE_NOT_SATISFIABLE {
+        return out.body(Body::empty()).map_err(|e| AppError::internal(e.to_string()));
+    }
+    let stream = upstream.bytes_stream().map(|chunk| chunk.map_err(std::io::Error::other));
+    out.body(Body::from_stream(stream)).map_err(|e| AppError::internal(e.to_string()))
 }
 
 async fn serve_media_file(item: &StoredItem, media: &MediaFile, method: &Method, headers: &HeaderMap, attachment: bool) -> AppResult<Response> {
@@ -137,6 +178,15 @@ async fn image_response(image: &crate::models::ImageRef, headers: &HeaderMap, me
         if inm.split(',').any(|v| v.trim() == etag) {
             return response_builder(StatusCode::NOT_MODIFIED).header(header::ETAG, &etag).body(Body::empty()).map_err(|e| AppError::internal(e.to_string()));
         }
+    }
+    if let Some(url) = image.remote_url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+        // Artwork stays on its original CDN: store only the URL and a stable validator, never a copy.
+        return response_builder(StatusCode::TEMPORARY_REDIRECT)
+            .header(header::LOCATION, url)
+            .header(header::ETAG, &etag)
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .header("x-content-type-options", "nosniff")
+            .body(Body::empty()).map_err(|e| AppError::internal(e.to_string()));
     }
     let path = FsPath::new(&image.path);
     let meta = tokio::fs::metadata(path).await.map_err(|_| AppError::NotFound("Image file is not available".into()))?;

@@ -44,9 +44,16 @@ pub struct StoredItem {
     pub size_bytes: i64,
     pub etag: Option<String>,
     pub media: Option<MediaFile>,
+    /// Where this record came from: "scan" for local files, "link" for durable URL references.
+    #[serde(default = "default_origin")]
+    pub origin: String,
 }
 
+fn default_origin() -> String { "scan".to_string() }
+
 impl StoredItem {
+    pub fn is_remote(&self) -> bool { self.media.as_ref().and_then(|m| m.link_id.as_ref()).is_some() }
+
     pub fn new(id: String, library_id: String, item_type: &str, name: &str) -> Self {
         let now = crate::timeutil::now_unix();
         Self {
@@ -57,6 +64,7 @@ impl StoredItem {
             name: name.to_string(),
             date_created: now,
             date_modified: now,
+            origin: default_origin(),
             ..Default::default()
         }
     }
@@ -107,6 +115,8 @@ pub struct ImageRef {
     pub index: i64,
     pub path: String,
     pub tag: String,
+    /// When present the image is fetched by the client directly from this external URL (for example TMDB CDN).
+    pub remote_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -165,6 +175,8 @@ pub struct MediaFile {
     pub etag: String,
     pub streams: Vec<StoredStream>,
     pub subtitles: Vec<SubtitleTrack>,
+    /// Opaque reference to link_targets. No signed media URL is stored on the item.
+    pub link_id: Option<String>,
 }
 
 impl MediaFile {

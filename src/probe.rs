@@ -29,7 +29,7 @@ fn read_at(file: &mut File, offset: u64, len: usize) -> Option<Vec<u8>> {
 fn be32(b: &[u8], at: usize) -> Option<u64> { Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as u64) }
 
 /// Locate an ISO-BMFF box along a simple container path such as [moov, mvhd].
-fn find_box(file: &mut File, mut start: u64, mut end: u64, path: &[&[u8; 4]]) -> Option<(u64, u64)> {
+fn find_box(file: &mut File, mut start: u64, end: u64, path: &[&[u8; 4]]) -> Option<(u64, u64)> {
     let wanted = *path.first()?;
     let mut hops = 0u32;
     while start + 8 <= end && hops < 100_000 {
@@ -244,6 +244,12 @@ pub async fn analyze_media(path: &Path, etag: &str) -> MediaFile {
         let channels = info.audio_channels.or(info.channels).or(Some(2));
         let sample_rate = info.audio_sample_rate.or(info.sample_rate);
         media.streams.push(StoredStream { index, stream_type: "Audio".into(), codec: Some(codec), channels, sample_rate, is_default: true, ..Default::default() });
+    }
+    // Detection is read-only and best-effort. Embedded text tracks are advertised as demuxable
+    // streams for direct play; they are not extracted or served as external subtitle downloads.
+    for sub in crate::embedded::detect(path) {
+        let index = media.streams.len() as i64;
+        media.streams.push(StoredStream { index, stream_type: "Subtitle".into(), codec: Some(sub.codec), language: sub.language, title: sub.title, is_default: sub.is_default, is_forced: sub.is_forced, ..Default::default() });
     }
     media
 }

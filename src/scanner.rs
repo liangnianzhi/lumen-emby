@@ -18,6 +18,8 @@ pub struct ScanSummary {
     pub item_count: usize,
     pub removed_count: usize,
     pub media_files: usize,
+    /// Files whose unchanged metadata was reused without decoding or re-probing.
+    pub reused_count: usize,
     pub duration_ms: u128,
     pub warnings: Vec<String>,
 }
@@ -177,7 +179,7 @@ fn add_image(images: &mut Vec<ImageRef>, seen: &mut HashSet<String>, kind: &str,
         return;
     }
     let index = images.iter().filter(|i| i.image_type == kind).count() as i64;
-    images.push(ImageRef { image_type: kind.to_string(), index, path: key, tag: file_etag(path) });
+    images.push(ImageRef { image_type: kind.to_string(), index, path: key, tag: file_etag(path), remote_url: None });
 }
 
 /// Collect conventional artwork from a directory. When allow_generic is true, names such as
@@ -349,12 +351,15 @@ fn format_season_name(n: i64) -> String {
     if n == 0 { "Specials".to_string() } else { format!("Season {n}") }
 }
 
-async fn scan_movies(library: &Library, files: &[CollectedFile], ffprobe: Option<&Path>) -> (Vec<StoredItem>, usize) {
+async fn scan_movies(library: &Library, files: &[CollectedFile], _ffprobe: Option<&Path>, previous: &HashMap<String, (String, MediaFile)>, strm: &HashMap<String, (String, String)>) -> (Vec<StoredItem>, usize, usize) {
     let mut items = Vec::new();
     let mut media_files = 0usize;
-    for file in files.iter().filter(|f| is_video_extension(&f.ext)) {
-        media_files += 1;
+    let mut reused_count = 0usize;
+    for file in files.iter().filter(|f| is_video_extension(&f.ext) || f.ext == "strm") {
         let path_str = file.path.to_string_lossy().to_string();
+        let remote = strm.get(&path_str);
+        if file.ext == "strm" && !remote.map(|r| is_video_extension(&r.1)).unwrap_or(false) { continue; }
+        media_files += 1;
         let dir = file.path.parent().unwrap_or_else(|| Path::new("."));
         let stem = file.path.file_stem().and_then(|s| s.to_str()).unwrap_or("video");
         let nfo = read_nfo(&dir.join(format!("{stem}.nfo"))).or_else(|| read_nfo(&dir.join("movie.nfo")));
@@ -363,9 +368,9 @@ async fn scan_movies(library: &Library, files: &[CollectedFile], ffprobe: Option
         let mut item = StoredItem::new(id, library.id.clone(), "Movie", &fallback_title);
         item.parent_id = Some(library.id.clone());
         item.media_type = Some("Video".to_string());
-        item.container = Some(file.ext.clone());
+        item.container = Some(remote.map(|r| r.1.clone()).unwrap_or_else(|| file.ext.clone()));
         item.path = Some(path_str.clone());
-        item.size_bytes = file.size;
+        item.size_bytes = if remote.is_some() { 0 } else { file.size };
         item.date_created = file.modified;
         item.date_modified = file.modified;
         item.production_year = fallback_year;
@@ -380,7 +385,11 @@ async fn scan_movies(library: &Library, files: &[CollectedFile], ffprobe: Option
         }
         item.sort_name = nfo.as_ref().and_then(|n| n.sort_title.clone()).unwrap_or_else(|| sort_name(&item.name));
         let etag = file_etag(&file.path);
-        let mut media = analyze_media(&file.path, &etag).await;
+        let mut media = if let Some((link_id, ext)) = remote {
+            remote_video_media(link_id, ext, &etag)
+        } else {
+            match reused_media(previous, &path_str, &etag) { Some(m) => { reused_count += 1; m } None => analyze_media(&file.path, &etag).await }
+        };
         attach_subtitles(&mut media, file, files);
         item.runtime_ticks = nfo.as_ref().and_then(|n| n.runtime_ticks()).or_else(|| if media.duration_ticks > 0 { Some(media.duration_ticks) } else { None });
         item.etag = Some(etag);
@@ -388,17 +397,21 @@ async fn scan_movies(library: &Library, files: &[CollectedFile], ffprobe: Option
         item.media = Some(media);
         items.push(item);
     }
-    (items, media_files)
+    (items, media_files, reused_count)
 }
 
-async fn scan_tv(library: &Library, files: &[CollectedFile], ffprobe: Option<&Path>) -> (Vec<StoredItem>, usize) {
+async fn scan_tv(library: &Library, files: &[CollectedFile], _ffprobe: Option<&Path>, previous: &HashMap<String, (String, MediaFile)>, strm: &HashMap<String, (String, String)>) -> (Vec<StoredItem>, usize, usize) {
+    let mut reused_count = 0usize;
     let mut season_map: BTreeMap<String, StoredItem> = BTreeMap::new();
     let mut episodes: Vec<StoredItem> = Vec::new();
     let mut media_files = 0usize;
     // Cache of show metadata keyed by show directory.
     let mut show_cache: HashMap<PathBuf, (StoredItem, NfoMetadata)> = HashMap::new();
 
-    for file in files.iter().filter(|f| is_video_extension(&f.ext)) {
+    for file in files.iter().filter(|f| is_video_extension(&f.ext) || f.ext == "strm") {
+        let path_str = file.path.to_string_lossy().to_string();
+        let remote = strm.get(&path_str);
+        if file.ext == "strm" && !remote.map(|r| is_video_extension(&r.1)).unwrap_or(false) { continue; }
         let Some((season_num, episode_num)) = parse_episode_code(file.path.file_stem().and_then(|s| s.to_str()).unwrap_or("")) else { continue; };
         media_files += 1;
         let dir = file.path.parent().unwrap_or_else(|| Path::new("."));
@@ -445,7 +458,6 @@ async fn scan_tv(library: &Library, files: &[CollectedFile], ffprobe: Option<&Pa
             s
         });
 
-        let path_str = file.path.to_string_lossy().to_string();
         let stem = file.path.file_stem().and_then(|s| s.to_str()).unwrap_or("episode");
         let ep_nfo = read_nfo(&dir.join(format!("{stem}.nfo")));
         let fallback_title = if stem.trim().is_empty() { format!("Episode {episode_num}") } else { clean_stem(stem) };
@@ -459,9 +471,9 @@ async fn scan_tv(library: &Library, files: &[CollectedFile], ffprobe: Option<&Pa
         ep.index_number = Some(episode_num);
         ep.parent_index_number = Some(season_num);
         ep.media_type = Some("Video".to_string());
-        ep.container = Some(file.ext.clone());
+        ep.container = Some(remote.map(|r| r.1.clone()).unwrap_or_else(|| file.ext.clone()));
         ep.path = Some(path_str.clone());
-        ep.size_bytes = file.size;
+        ep.size_bytes = if remote.is_some() { 0 } else { file.size };
         ep.date_created = file.modified;
         ep.date_modified = file.modified;
         let mut seen_images = HashSet::new();
@@ -474,7 +486,11 @@ async fn scan_tv(library: &Library, files: &[CollectedFile], ffprobe: Option<&Pa
         }
         ep.sort_name = ep_nfo.as_ref().and_then(|n| n.sort_title.clone()).unwrap_or_else(|| sort_name(&ep.name));
         let etag = file_etag(&file.path);
-        let mut media = analyze_media(&file.path, &etag).await;
+        let mut media = if let Some((link_id, ext)) = remote {
+            remote_video_media(link_id, ext, &etag)
+        } else {
+            match reused_media(previous, &path_str, &etag) { Some(m) => { reused_count += 1; m } None => analyze_media(&file.path, &etag).await }
+        };
         attach_subtitles(&mut media, file, files);
         ep.runtime_ticks = ep_nfo.as_ref().and_then(|n| n.runtime_ticks()).or_else(|| if media.duration_ticks > 0 { Some(media.duration_ticks) } else { None });
         ep.etag = Some(etag);
@@ -497,7 +513,7 @@ async fn scan_tv(library: &Library, files: &[CollectedFile], ffprobe: Option<&Pa
         if active_seasons.contains(&id) { items.push(season); }
     }
     items.extend(episodes);
-    (items, media_files)
+    (items, media_files, reused_count)
 }
 
 fn leading_track_number(stem: &str) -> Option<i64> {
@@ -506,12 +522,16 @@ fn leading_track_number(stem: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
-async fn scan_music(library: &Library, files: &[CollectedFile], ffprobe: Option<&Path>) -> (Vec<StoredItem>, usize) {
+async fn scan_music(library: &Library, files: &[CollectedFile], _ffprobe: Option<&Path>, previous: &HashMap<String, (String, MediaFile)>, strm: &HashMap<String, (String, String)>) -> (Vec<StoredItem>, usize, usize) {
+    let mut reused_count = 0usize;
     let mut artists: BTreeMap<String, StoredItem> = BTreeMap::new();
     let mut albums: BTreeMap<String, StoredItem> = BTreeMap::new();
     let mut tracks: Vec<StoredItem> = Vec::new();
     let mut media_files = 0usize;
-    for file in files.iter().filter(|f| is_audio_extension(&f.ext)) {
+    for file in files.iter().filter(|f| is_audio_extension(&f.ext) || f.ext == "strm") {
+        let strm_path = file.path.to_string_lossy().to_string();
+        let remote = strm.get(&strm_path);
+        if file.ext == "strm" && !remote.map(|r| is_audio_extension(&r.1)).unwrap_or(false) { continue; }
         media_files += 1;
         let dir = file.path.parent().unwrap_or_else(|| Path::new("."));
         let album_nfo = read_nfo(&dir.join("album.nfo"));
@@ -589,9 +609,9 @@ async fn scan_music(library: &Library, files: &[CollectedFile], ffprobe: Option<
         track.parent_index_number = track_nfo.as_ref().and_then(|n| n.disc_number);
         track.production_year = album_year;
         track.media_type = Some("Audio".to_string());
-        track.container = Some(file.ext.clone());
+        track.container = Some(remote.map(|r| r.1.clone()).unwrap_or_else(|| file.ext.clone()));
         track.path = Some(path_str.clone());
-        track.size_bytes = file.size;
+        track.size_bytes = if remote.is_some() { 0 } else { file.size };
         track.date_created = file.modified;
         track.date_modified = file.modified;
         track.genres = album_genres;
@@ -604,7 +624,11 @@ async fn scan_music(library: &Library, files: &[CollectedFile], ffprobe: Option<
         }
         track.sort_name = track_nfo.as_ref().and_then(|n| n.sort_title.clone()).unwrap_or_else(|| sort_name(&track.name));
         let etag = file_etag(&file.path);
-        let media = analyze_media(&file.path, &etag).await;
+        let media = if let Some((link_id, ext)) = remote {
+            remote_audio_media(link_id, ext, &etag)
+        } else {
+            match reused_media(previous, &path_str, &etag) { Some(m) => { reused_count += 1; m } None => analyze_media(&file.path, &etag).await }
+        };
         track.runtime_ticks = if media.duration_ticks > 0 { Some(media.duration_ticks) } else { track_nfo.as_ref().and_then(|n| n.runtime_ticks()) };
         track.etag = Some(etag);
         track.media = Some(media);
@@ -614,7 +638,84 @@ async fn scan_music(library: &Library, files: &[CollectedFile], ffprobe: Option<
     items.extend(artists.into_values());
     items.extend(albums.into_values());
     items.extend(tracks);
-    (items, media_files)
+    (items, media_files, reused_count)
+}
+
+/// A .strm placeholder is a tiny text file; its URL is stored only as an opaque link target.
+fn prepare_strm(state: &AppState, files: &[CollectedFile], warnings: &mut Vec<String>) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    for file in files.iter().filter(|f| f.ext == "strm") {
+        let path_key = file.path.to_string_lossy().to_string();
+        let parsed = (|| -> Result<(String, String), String> {
+            if file.size > 16 * 1024 { return Err("STRM 文件超过 16 KiB".into()); }
+            let text = std::fs::read_to_string(&file.path).map_err(|e| format!("无法读取：{e}"))?;
+            let line = text.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).ok_or_else(|| "文件为空".to_string())?;
+            let url = url::Url::parse(line).map_err(|_| "第一行不是有效 URL".to_string())?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() { return Err("仅支持 http/https 媒体链接".into()); }
+            let ext = url.path().rsplit('/').next().unwrap_or("").rsplit_once('.').map(|(_,e)| e.to_ascii_lowercase()).unwrap_or_default();
+            if !is_video_extension(&ext) && !is_audio_extension(&ext) { return Err("URL 未以受支持的音视频扩展名结尾".into()); }
+            let link_id = crate::links::upsert_http_target(&state.db, line).map_err(|e| e.to_string())?;
+            Ok((link_id, ext))
+        })();
+        match parsed { Ok(v) => { out.insert(path_key, v); }, Err(e) => { let msg = format!("已跳过 STRM {}：{e}", file.rel.display()); log::warn!("{msg}"); warnings.push(msg); } }
+    }
+    out
+}
+
+fn remote_video_media(link_id: &str, ext: &str, etag: &str) -> MediaFile {
+    MediaFile { path: String::new(), container: ext.to_string(), etag: etag.to_string(), link_id: Some(link_id.to_string()), streams: vec![StoredStream { index: 0, stream_type: "Video".into(), ..Default::default() }], ..Default::default() }
+}
+fn remote_audio_media(link_id: &str, ext: &str, etag: &str) -> MediaFile {
+    MediaFile { path: String::new(), container: ext.to_string(), etag: etag.to_string(), link_id: Some(link_id.to_string()), streams: vec![StoredStream { index: 0, stream_type: "Audio".into(), ..Default::default() }], ..Default::default() }
+}
+
+/// Reuse measured technical metadata when path, size and modification fingerprint are unchanged.
+/// External subtitle attachments are always rescanned so added/removed sidecars take effect immediately.
+fn reused_media(previous: &HashMap<String, (String, MediaFile)>, path: &str, etag: &str) -> Option<MediaFile> {
+    let (old_etag, media) = previous.get(path)?;
+    if old_etag != etag { return None; }
+    let mut reused = media.clone();
+    reused.subtitles.clear();
+    Some(reused)
+}
+
+/// Enrich scanned STRM movies from the local TMDB catalog cache. No network request is made while scanning.
+fn enrich_strm_metadata(state: &AppState, items: &mut [StoredItem], strm: &HashMap<String, (String, String)>) {
+    for item in items.iter_mut().filter(|i| i.item_type == "Movie") {
+        let Some(path) = item.path.as_deref() else { continue; };
+        if !strm.contains_key(path) || item.provider_ids.contains_key("tmdb") { continue; }
+        let Ok(Some(t)) = crate::catalog::find_match(&state.db, &item.name, item.production_year) else { continue; };
+        if item.overview.is_none() { item.overview = t.overview.clone(); }
+        if item.original_title.is_none() { item.original_title = t.original_title.clone(); }
+        if item.production_year.is_none() { item.production_year = t.year; }
+        if item.community_rating.unwrap_or(0.0) <= 0.0 && t.rating.unwrap_or(0.0) > 0.0 { item.community_rating = t.rating; }
+        if item.premiere_date.is_none() { item.premiere_date = t.release_date.clone(); }
+        item.provider_ids.insert("tmdb".into(), t.tmdb_id.to_string());
+        for (image_type, url) in [("Primary", t.poster_url.as_ref()), ("Backdrop", t.backdrop_url.as_ref())] {
+            if let Some(url) = url {
+                if !item.images.iter().any(|i| i.image_type == image_type) && (url.starts_with("http://") || url.starts_with("https://")) {
+                    item.images.push(ImageRef { image_type: image_type.to_string(), index: 0, path: String::new(), tag: stable_id(&["remote-image", image_type, url]), remote_url: Some(url.clone()) });
+                }
+            }
+        }
+    }
+}
+/// STRM items are rescanned from their local placeholder, so their fetched text sidecars (saved in the data directory) must be reattached from the job ledger. Link-origin virtual items are never scanned and already carry this metadata.
+fn restore_link_subtitles(state: &AppState, items: &mut [StoredItem]) {
+    for item in items.iter_mut() {
+        let Some(media) = item.media.as_mut() else { continue; };
+        if media.link_id.is_none() { continue; }
+        let rows: Vec<(String, String, String)> = {
+            let Ok(c) = state.db.conn.lock() else { continue; };
+            let Ok(mut st) = c.prepare("SELECT provider,file_path,COALESCE(language,'zh-Hans') FROM subtitle_jobs WHERE item_id=?1 AND status='completed' AND file_path IS NOT NULL ORDER BY created_at,id") else { continue; };
+            st.query_map(rusqlite::params![item.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
+        };
+        for (provider, path, language) in rows {
+            if !Path::new(&path).is_file() || media.subtitles.iter().any(|s| s.path == path) { continue; }
+            let next = media.streams.iter().map(|s| s.index).chain(media.subtitles.iter().map(|s| s.index)).max().unwrap_or(-1) + 1;
+            media.subtitles.push(SubtitleTrack { index: next, path: path.clone(), format: "srt".into(), language: Some(language), title: Some(if provider == "assrt" { "Assrt 中文字幕".into() } else { "OpenSubtitles 中文字幕".into() }), is_default: media.subtitles.is_empty(), is_forced: false, etag: stable_id(&["remote-subtitle", &item.id, &path]) });
+        }
+    }
 }
 
 /// Scan a library and atomically swap in its new item set. A process-wide async mutex serializes scans.
@@ -624,26 +725,37 @@ pub async fn scan_library(state: &Arc<AppState>, library_id: &str) -> AppResult<
     let library = state.db.get_library(library_id)?.ok_or_else(|| AppError::NotFound("Library not found".into()))?;
     let mut warnings = Vec::new();
     let files = collect_all(&library, &mut warnings);
+    let previous: HashMap<String, (String, MediaFile)> = state.db.list_items_by_library(&library.id).unwrap_or_default().into_iter().filter_map(|it| {
+        let media = it.media?;
+        let path = if media.path.is_empty() { it.path? } else { media.path.clone() };
+        Some((path, (it.etag.unwrap_or_else(|| media.etag.clone()), media)))
+    }).collect();
     let ffprobe: Option<&Path> = None;
-    let (items, media_files) = match library.collection_type.as_str() {
-        "movies" => scan_movies(&library, &files, ffprobe).await,
-        "tvshows" => scan_tv(&library, &files, ffprobe).await,
-        "music" => scan_music(&library, &files, ffprobe).await,
+    let strm = prepare_strm(state, &files, &mut warnings);
+    let (mut items, media_files, reused_count) = match library.collection_type.as_str() {
+        "movies" => scan_movies(&library, &files, ffprobe, &previous, &strm).await,
+        "tvshows" => scan_tv(&library, &files, ffprobe, &previous, &strm).await,
+        "music" => scan_music(&library, &files, ffprobe, &previous, &strm).await,
+        "mixed" => (Vec::new(), 0usize, 0usize),
         other => return Err(AppError::BadRequest(format!("Unsupported library type: {other}"))),
     };
+    enrich_strm_metadata(state, &mut items, &strm);
+    restore_link_subtitles(state, &mut items);
     let now = now_unix();
     let item_count = items.len();
     let removed_count = state.db.replace_library_items(&library.id, &items, now)?;
+    if let Err(e) = crate::links::gc_targets(&state.db) { log::warn!("link target cleanup after scan failed: {e}"); }
     let summary = ScanSummary {
         library_id: library.id.clone(),
         library_name: library.name.clone(),
         item_count,
         removed_count,
         media_files,
+        reused_count,
         duration_ms: started.elapsed().as_millis(),
         warnings,
     };
-    log::info!("Scanned '{}': {} items ({} media files), removed {}, {} ms", summary.library_name, item_count, media_files, removed_count, summary.duration_ms);
+    log::info!("Scanned '{}': {} items ({} media files, {} metadata reused), removed {}, {} ms", summary.library_name, item_count, media_files, reused_count, removed_count, summary.duration_ms);
     Ok(summary)
 }
 

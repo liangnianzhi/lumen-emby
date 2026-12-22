@@ -1,7 +1,7 @@
 //! LAN household identity and lawful media automation: sources, jobs, subtitles.
 pub mod api;
 mod download;
-mod sources;
+pub(crate) mod sources;
 mod subtitles;
 
 use crate::db::Db;
@@ -210,13 +210,53 @@ pub async fn poll_source(state: &Arc<AppState>, id: &str) -> Value {
     let lock = source_lock(id);
     let _guard = lock.lock().await;
     let source = match get_source(&state.db, id) { Ok(Some(s)) => s, Ok(None) => return json!({"Ok":false,"Error":"订阅不存在"}), Err(e) => return json!({"Ok":false,"Error":e.to_string()}) };
-    let result = sources::poll(state, &source).await;
     let now = now_unix();
+    // Directory subscriptions keep recommendations and artwork metadata in a small cache; they never pretend to be playable media.
+    if source.kind == "tmdb" {
+        return match crate::catalog::fetch_chart(state, &source.config).await {
+            Ok(entries) => {
+                let count = entries.len();
+                match crate::catalog::save_entries(&state.db, &source.id, &entries) {
+                    Ok(saved) => {
+                        let _ = state.db.conn.lock().map(|c| c.execute("UPDATE auto_sources SET last_poll_at=?1,last_error=NULL WHERE id=?2", params![now, source.id]));
+                        json!({"Ok":true,"Discovered":count,"Catalog":saved,"Queued":0,"Linked":0,"Skipped":0,"Partial":false,"Warnings":[]})
+                    },
+                    Err(e) => {
+                        let safe = trunc(&format!("目录缓存写入失败：{e}"), 500);
+                        let _ = state.db.conn.lock().map(|c| c.execute("UPDATE auto_sources SET last_poll_at=?1,last_error=?2 WHERE id=?3", params![now,safe,source.id]));
+                        json!({"Ok":false,"Error":safe})
+                    }
+                }
+            },
+            Err(e) => {
+                let safe = trunc(&redact_error("tmdb", "", &e), 500);
+                let _ = state.db.conn.lock().map(|c| c.execute("UPDATE auto_sources SET last_poll_at=?1,last_error=?2 WHERE id=?3", params![now,safe,source.id]));
+                json!({"Ok":false,"Error":safe})
+            }
+        };
+    }
+    let result = sources::poll(state, &source).await;
     match result {
         Ok(outcome) => {
             let mut queued = 0usize;
             let mut skipped = 0usize;
+            let mut linked = 0usize;
+            // Existing automation sources stay downloadable when explicitly configured; new sources default to zero-copy link items.
+            let link_mode = source.config.get("delivery").and_then(Value::as_str).map(|v| v != "download").unwrap_or(true);
+            let mut warnings = outcome.warnings;
             for d in &outcome.items {
+                if link_mode {
+                    match crate::links::ingest(state, &source, d) {
+                        Ok(true) => {
+                            linked += 1;
+                            let id = crate::util::stable_id(&["link", &source.id, &d.dedupe]);
+                            if let Some(library_id) = source.target_library_id.as_deref() { subtitles::auto_queue_after_link(state, &id, library_id); }
+                        },
+                        Ok(false) => skipped += 1,
+                        Err(e) => { log::warn!("link ingest rejected an entry from {}: {e}", source.name); warnings.push(format!("一条链接未能登记：{e}")); }
+                    }
+                    continue;
+                }
                 let dedupe = format!("{}:{}", source.id, d.dedupe);
                 match enqueue(&state.db, Some(&source.id), &source.kind, &dedupe, &d.title, &d.url, &d.headers, d.file_name.as_deref(), source.target_library_id.as_deref(), d.size) {
                     Ok(true) => queued += 1,
@@ -224,13 +264,12 @@ pub async fn poll_source(state: &Arc<AppState>, id: &str) -> Value {
                     Err(e) => log::warn!("enqueue failed: {e}"),
                 }
             }
-            let warnings = outcome.warnings;
             let warning_text = if warnings.is_empty() { None } else { Some(trunc(&warnings.join("；"), 500)) };
             if let Some(w) = &warning_text { log::warn!("source {} partial poll: {}", source.name, w); }
             let cursor = outcome.cursor.or(source.cursor.clone());
             let c = state.db.conn.lock().ok();
             if let Some(c) = c { let _ = c.execute("UPDATE auto_sources SET cursor=?1,last_poll_at=?2,last_error=?3 WHERE id=?4", params![cursor,now,warning_text,source.id]); }
-            json!({"Ok":true,"Discovered":outcome.items.len(),"Queued":queued,"Skipped":skipped,"Partial":!warnings.is_empty(),"Warnings":warnings})
+            json!({"Ok":true,"Discovered":outcome.items.len(),"Queued":queued,"Linked":linked,"Skipped":skipped,"Partial":!warnings.is_empty(),"Warnings":warnings})
         }
         Err(message) => {
             let safe = trunc(&redact_error(&source.kind, "", &message), 500);

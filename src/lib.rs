@@ -3,11 +3,14 @@
 pub mod admin;
 pub mod auth;
 pub mod automation;
+pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod dto;
+pub mod embedded;
 pub mod error;
 pub mod items;
+pub mod links;
 pub mod media;
 pub mod models;
 pub mod nfo;
@@ -20,7 +23,7 @@ pub mod util;
 pub mod web;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{middleware, Router};
 use std::sync::Arc;
 use state::AppState;
@@ -39,6 +42,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/lumen/admin/jobs/clear-finished", post(automation::api::clear_finished))
         .route("/lumen/admin/jobs/:id/retry", post(automation::api::retry_download))
         .route("/lumen/admin/jobs/:id", delete(automation::api::delete_job))
+        .route("/lumen/admin/links/:id", delete(automation::api::delete_link))
+        .route("/lumen/admin/catalog", delete(automation::api::clear_catalog))
         .route("/lumen/admin/subtitles/scan", post(automation::api::scan_subtitles))
         .route("/lumen/admin/subtitles/:id/retry", post(automation::api::retry_subtitle))
         .route("/lumen/admin/subtitles/:id", delete(automation::api::delete_subtitle))
@@ -51,6 +56,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/web/index.html", get(web::index))
         .route("/web/app.css", get(web::css))
         .route("/web/app.js", get(web::js))
+        .route("/web/admin-v03.js", get(web::admin_js))
         .route("/web/manifest.json", get(web::manifest))
         .route("/favicon.ico", get(web::favicon))
         // System and authentication

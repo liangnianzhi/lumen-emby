@@ -49,7 +49,8 @@ pub async fn overview(State(state): State<Arc<AppState>>, Extension(ctx): Extens
         "Transcoding": { "Enabled": false, "MaxJobs": 0, "IdleSeconds": 0, "Ffmpeg": null },
         "MetadataProbe": { "Ffprobe": null, "Native": true },
         "Access": { "Mode": "lan-open", "LoginRequired": false },
-        "LocalUser": { "Id": state.local_user.id, "Name": state.local_user.name }
+        "LocalUser": { "Id": state.local_user.id, "Name": state.local_user.name },
+        "Links": crate::links::link_counts(&state.db)?
     })))
 }
 
@@ -69,11 +70,13 @@ pub async fn create_library(State(state): State<Arc<AppState>>, Extension(ctx): 
     let mut collection_type = json_str(&value, "collection_type").or_else(|| json_str(&value, "CollectionType")).unwrap_or_else(|| "movies".into()).to_ascii_lowercase();
     if collection_type == "movie" { collection_type = "movies".into(); }
     if collection_type == "tv" || collection_type == "series" { collection_type = "tvshows".into(); }
-    if !matches!(collection_type.as_str(), "movies" | "tvshows" | "music") { return Err(AppError::BadRequest("Collection type must be movies, tvshows or music".into())); }
+    if !matches!(collection_type.as_str(), "movies" | "tvshows" | "music" | "mixed") { return Err(AppError::BadRequest("Collection type must be movies, tvshows, music or mixed".into())); }
     let mut paths = json_csv(&value, "paths");
     if paths.is_empty() { if let Some(p) = json_str(&value, "path") { paths.push(p); } }
     let paths: Vec<String> = paths.into_iter().map(|p| p.trim().trim_matches('"').to_string()).filter(|p| !p.is_empty()).collect();
-    if paths.is_empty() { return Err(AppError::BadRequest("At least one media folder path is required".into())); }
+    if collection_type == "mixed" {
+        if !paths.is_empty() { return Err(AppError::BadRequest("Link libraries do not bind local folders; use a typed library for local scanning".into())); }
+    } else if paths.is_empty() { return Err(AppError::BadRequest("At least one media folder path is required".into())); }
     for p in &paths {
         let meta = std::fs::metadata(p).map_err(|_| AppError::BadRequest(format!("Media folder does not exist or is not readable: {p}")))?;
         if !meta.is_dir() { return Err(AppError::BadRequest(format!("Media path is not a directory: {p}"))); }
@@ -92,7 +95,8 @@ pub async fn update_library(State(state): State<Arc<AppState>>, Extension(ctx): 
     let name = json_str(&value, "name").or_else(|| json_str(&value, "Name")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| lib.name.clone());
     let mut paths = if crate::params::json_get_ci(&value, "paths").is_some() || crate::params::json_get_ci(&value, "path").is_some() { json_csv(&value, "paths") } else { lib.paths.clone() };
     if paths.is_empty() { if let Some(p) = json_str(&value, "path") { paths.push(p); } }
-    if paths.is_empty() { return Err(AppError::BadRequest("At least one media folder path is required".into())); }
+    if lib.collection_type == "mixed" { paths.clear(); }
+    if lib.collection_type != "mixed" && paths.is_empty() { return Err(AppError::BadRequest("At least one media folder path is required".into())); }
     for p in &paths {
         let meta = std::fs::metadata(p).map_err(|_| AppError::BadRequest(format!("Media folder does not exist or is not readable: {p}")))?;
         if !meta.is_dir() { return Err(AppError::BadRequest(format!("Media path is not a directory: {p}"))); }
@@ -100,7 +104,9 @@ pub async fn update_library(State(state): State<Arc<AppState>>, Extension(ctx): 
     state.db.update_library(&id, &name, &paths)?;
     let updated = state.db.get_library(&id)?.ok_or_else(|| AppError::NotFound("Library not found".into()))?;
     let scan_state = state.clone(); let scan_id = id.clone();
-    tokio::spawn(async move { if let Err(e) = scan_library(&scan_state, &scan_id).await { log::warn!("Rescan for library {scan_id} failed: {e}"); } });
+    if updated.collection_type != "mixed" {
+        tokio::spawn(async move { if let Err(e) = scan_library(&scan_state, &scan_id).await { log::warn!("Rescan for library {scan_id} failed: {e}"); } });
+    }
     Ok(Json(library_admin_dto(&state, &updated)))
 }
 
@@ -111,6 +117,7 @@ pub async fn delete_library(State(state): State<Arc<AppState>>, Extension(ctx): 
     // scan that wakes afterwards will simply see that the library no longer exists.
     let _scan_guard = state.scan_lock.lock().await;
     if !state.db.delete_library(&id)? { return Err(AppError::NotFound("Library not found".into())); }
+    if let Err(e) = crate::links::gc_targets(&state.db) { log::warn!("link target cleanup after library delete failed: {e}"); }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -127,7 +134,7 @@ pub async fn refresh_all(State(state): State<Arc<AppState>>, Extension(ctx): Ext
     let scan_state = state.clone();
     tokio::spawn(async move {
         match scan_state.db.list_libraries() {
-            Ok(libs) => for lib in libs { if let Err(e) = scan_library(&scan_state, &lib.id).await { log::warn!("Library refresh failed for {}: {e}", lib.name); } },
+            Ok(libs) => for lib in libs.into_iter().filter(|l| l.collection_type != "mixed") { if let Err(e) = scan_library(&scan_state, &lib.id).await { log::warn!("Library refresh failed for {}: {e}", lib.name); } },
             Err(e) => log::warn!("Cannot list libraries for refresh: {e}"),
         }
     });

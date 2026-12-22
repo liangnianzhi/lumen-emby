@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 const INDEX: &str = include_str!("../web/index.html");
 const CSS: &str = include_str!("../web/app.css");
 const JS: &str = include_str!("../web/app.js");
+const ADMIN_JS: &str = include_str!("../web/admin-v03.js");
 const MANIFEST: &str = include_str!("../web/manifest.json");
 const FAVICON: &str = r##"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><radialGradient id='g' cx='38%' cy='34%' r='75%'><stop offset='0' stop-color='#fff3c4'/><stop offset='.48' stop-color='#ffb443'/><stop offset='1' stop-color='#e8572a'/></radialGradient></defs><rect width='64' height='64' rx='17' fill='#12100f'/><circle cx='32' cy='32' r='19' fill='url(#g)'/><circle cx='32' cy='32' r='25' fill='none' stroke='#ffcf80' stroke-opacity='.35' stroke-width='2'/></svg>"##;
 
@@ -16,6 +17,7 @@ fn text(body: &'static str, content_type: &'static str) -> Response {
 pub async fn index() -> Response { text(INDEX, "text/html; charset=utf-8") }
 pub async fn css() -> Response { text(CSS, "text/css; charset=utf-8") }
 pub async fn js() -> Response { text(JS, "text/javascript; charset=utf-8") }
+pub async fn admin_js() -> Response { text(ADMIN_JS, "text/javascript; charset=utf-8") }
 pub async fn manifest() -> Response { text(MANIFEST, "application/manifest+json; charset=utf-8") }
 pub async fn favicon() -> Response {
     ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "public, max-age=86400")], FAVICON).into_response()

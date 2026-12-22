@@ -170,7 +170,7 @@ async fn poll_telegram(state: &Arc<AppState>, source: &Source) -> Result<PollOut
         let encoded: Vec<String> = path.split('/').map(|p| utf8_percent_encode(p, NON_ALPHANUMERIC).to_string()).collect();
         let url = format!("{base}/file/bot{token}/{}", encoded.join("/"));
         let title = if caption.is_empty() { name.clone() } else { caption.lines().next().unwrap_or("").to_string() };
-        items.push(Discovered { dedupe: format!("tg:{chat_id}:{message_id}"), title: trunc(&title, 200), url, headers: json!({}), file_name: Some(name), size: media.get("file_size").and_then(Value::as_i64) });
+        items.push(Discovered { dedupe: format!("tg:{chat_id}:{message_id}"), title: trunc(&title, 200), url, headers: json!({"_lumen_file_path":path}), file_name: Some(name), size: media.get("file_size").and_then(Value::as_i64) });
     }
     let _ = state;
     Ok(PollOutcome { items, cursor: Some(next_offset.to_string()), warnings })
@@ -206,8 +206,14 @@ async fn fetch_115_url(client: &reqwest::Client, base: &str, token: &str, pick: 
 pub async fn resolve_115_url(state: &Arc<AppState>, job: &Job) -> Result<String, String> {
     let pick = job.headers.get("_lumen_pick_code").and_then(Value::as_str).ok_or_else(|| "115 下载任务缺少 pick_code，请重试来源".to_string())?;
     let source_id = job.source_id.as_deref().ok_or_else(|| "115 下载任务缺少来源信息".to_string())?;
+    resolve_115_source_pick(state, source_id, pick).await
+}
+
+/// Resolve a stored pick_code using the owning source's official credentials. Used by both the
+/// optional downloader and link-first playback, so every request gets a fresh short-lived URL.
+pub async fn resolve_115_source_pick(state: &AppState, source_id: &str, pick: &str) -> Result<String, String> {
     let source = get_source(&state.db, source_id).map_err(|e| e.to_string())?.ok_or_else(|| "原 115 来源已删除，无法刷新临时下载地址；请重新添加来源".to_string())?;
-    if source.kind != "cloud115" { return Err("下载任务的来源类型已变化，无法刷新 115 下载地址".into()); }
+    if source.kind != "cloud115" { return Err("来源类型已变化，无法刷新 115 下载地址".into()); }
     let token = cfg(&source, "access_token").trim();
     if token.is_empty() { return Err("115 来源缺少访问令牌".into()); }
     let base = { let b = cfg(&source, "api_base").trim().trim_end_matches('/'); if b.is_empty() { "https://proapi.115.com" } else { b } };

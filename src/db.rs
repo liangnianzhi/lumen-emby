@@ -94,7 +94,8 @@ impl Db {
                 id TEXT PRIMARY KEY, library_id TEXT NOT NULL, parent_id TEXT, item_type TEXT NOT NULL,
                 name TEXT NOT NULL, sort_name TEXT NOT NULL, production_year INTEGER, series_id TEXT,
                 season_id TEXT, album_id TEXT, index_number INTEGER, is_folder INTEGER NOT NULL DEFAULT 0,
-                path TEXT, date_created INTEGER NOT NULL, date_modified INTEGER NOT NULL, payload TEXT NOT NULL
+                path TEXT, date_created INTEGER NOT NULL, date_modified INTEGER NOT NULL, payload TEXT NOT NULL,
+                origin TEXT NOT NULL DEFAULT 'scan'
              );
              CREATE INDEX IF NOT EXISTS idx_items_library ON items(library_id);
              CREATE INDEX IF NOT EXISTS idx_items_parent ON items(parent_id);
@@ -122,6 +123,9 @@ impl Db {
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              PRAGMA user_version = 1;",
         )?;
+        // Non-destructive v0.3 upgrade for existing indexes: scanner rows are "scan", linked rows "link".
+        let has_origin: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'origin'", [], |r| r.get(0))?;
+        if has_origin == 0 { conn.execute("ALTER TABLE items ADD COLUMN origin TEXT NOT NULL DEFAULT 'scan'", [])?; }
         // Self-heal indexes left behind by an interrupted scan or an older build whose
         // library deletion could race a background scan. Media files are never touched.
         conn.execute("DELETE FROM user_item_data WHERE item_id NOT IN (SELECT id FROM items)", [])?;
@@ -359,6 +363,8 @@ impl Db {
     pub fn delete_library(&self, id: &str) -> AppResult<bool> {
         let mut conn = self.conn.lock().map_err(|_| poison())?;
         let tx = conn.transaction()?;
+        // Remove link references before items so credentials/targets do not outlive a deleted library.
+        tx.execute("DELETE FROM link_targets WHERE id IN (SELECT json_extract(payload,'$.media.link_id') FROM items WHERE library_id = ?1 AND origin='link')", params![id]).ok();
         tx.execute("DELETE FROM user_item_data WHERE item_id IN (SELECT id FROM items WHERE library_id = ?1)", params![id])?;
         tx.execute("DELETE FROM items WHERE library_id = ?1", params![id])?;
         let changed = tx.execute("DELETE FROM libraries WHERE id = ?1", params![id])?;
@@ -385,20 +391,30 @@ impl Db {
 
     fn upsert_item_tx(tx: &rusqlite::Transaction<'_>, item: &StoredItem) -> AppResult<()> {
         let payload = serde_json::to_string(item)?;
+        let origin = if item.origin.is_empty() { "scan" } else { item.origin.as_str() };
         tx.execute(
-            "INSERT INTO items(id, library_id, parent_id, item_type, name, sort_name, production_year, series_id, season_id, album_id, index_number, is_folder, path, date_created, date_modified, payload)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+            "INSERT INTO items(id, library_id, parent_id, item_type, name, sort_name, production_year, series_id, season_id, album_id, index_number, is_folder, path, date_created, date_modified, payload, origin)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
              ON CONFLICT(id) DO UPDATE SET library_id=excluded.library_id, parent_id=excluded.parent_id, item_type=excluded.item_type,
                 name=excluded.name, sort_name=excluded.sort_name, production_year=excluded.production_year, series_id=excluded.series_id,
                 season_id=excluded.season_id, album_id=excluded.album_id, index_number=excluded.index_number, is_folder=excluded.is_folder,
-                path=excluded.path, date_created=excluded.date_created, date_modified=excluded.date_modified, payload=excluded.payload",
+                path=excluded.path, date_created=excluded.date_created, date_modified=excluded.date_modified, payload=excluded.payload,
+                origin=excluded.origin",
             params![
                 item.id, item.library_id, item.parent_id, item.item_type, item.name, item.sort_name, item.production_year,
                 item.series_id, item.season_id, item.album_id, item.index_number, item.is_folder as i64, item.path,
-                item.date_created, item.date_modified, payload
+                item.date_created, item.date_modified, payload, origin
             ],
         )?;
         Ok(())
+    }
+
+    /// Every persisted record of one library, used by the scanner for incremental probing.
+    pub fn list_items_by_library(&self, library_id: &str) -> AppResult<Vec<StoredItem>> {
+        let conn = self.conn.lock().map_err(|_| poison())?;
+        let mut st = conn.prepare("SELECT payload FROM items WHERE library_id = ?1")?;
+        let rows = st.query_map(params![library_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|p| Self::item_from_payload(&p)).collect()
     }
 
     pub fn upsert_item(&self, item: &StoredItem) -> AppResult<()> {
@@ -421,14 +437,21 @@ impl Db {
         tx.execute("CREATE TEMP TABLE IF NOT EXISTS scan_seen (id TEXT PRIMARY KEY)", [])?;
         tx.execute("DELETE FROM scan_seen", [])?;
         for item in items {
-            Self::upsert_item_tx(&tx, item)?;
+            // Unchanged records are not rewritten: an idle rescan leaves both the JSON payload and WAL quiet.
+            let same: Option<(String, String)> = tx.query_row("SELECT payload, origin FROM items WHERE id = ?1", params![item.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let desired = serde_json::to_string(item)?;
+            let origin = if item.origin.is_empty() { "scan" } else { item.origin.as_str() };
+            if !matches!(&same, Some((old, old_origin)) if old == &desired && old_origin == origin) {
+                Self::upsert_item_tx(&tx, item)?;
+            }
             tx.execute("INSERT OR IGNORE INTO scan_seen(id) VALUES (?1)", params![item.id])?;
         }
+        // Only scanner-owned rows participate in reconciliation. Linked items in a local library survive background scans.
         tx.execute(
-            "DELETE FROM user_item_data WHERE item_id IN (SELECT id FROM items WHERE library_id = ?1 AND id NOT IN (SELECT id FROM scan_seen))",
+            "DELETE FROM user_item_data WHERE item_id IN (SELECT id FROM items WHERE library_id = ?1 AND origin = 'scan' AND id NOT IN (SELECT id FROM scan_seen))",
             params![library_id],
         )?;
-        let removed = tx.execute("DELETE FROM items WHERE library_id = ?1 AND id NOT IN (SELECT id FROM scan_seen)", params![library_id])?;
+        let removed = tx.execute("DELETE FROM items WHERE library_id = ?1 AND origin = 'scan' AND id NOT IN (SELECT id FROM scan_seen)", params![library_id])?;
         tx.execute("DELETE FROM scan_seen", [])?;
         tx.execute("UPDATE libraries SET last_scan_at = ?1 WHERE id = ?2", params![scan_time, library_id])?;
         tx.commit()?;

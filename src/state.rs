@@ -20,6 +20,8 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: Db, config: Config) -> AppResult<Arc<Self>> {
         db.init_automation_schema()?;
+        db.init_link_schema()?;
+        crate::catalog::init_schema(&db)?;
         let db = Arc::new(db);
         let server_id = match db.get_setting("server_id")? {
             Some(v) if !v.is_empty() => v,
