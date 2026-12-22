@@ -1,112 +1,41 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b0d11">
-  <meta name="description" content="Lumen — a quiet, fast home for your films, shows and music.">
-  <title>Lumen</title>
-  <link rel="icon" href="/favicon.ico" type="image/svg+xml">
-  <link rel="manifest" href="/web/manifest.json">
-  <link rel="stylesheet" href="/web/app.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1018">
+<meta name="description" content="Lumen 轻量媒体中心 — 局域网自用，原画播放，自动采集与字幕。">
+<title>Lumen 媒体中心</title>
+<link rel="manifest" href="/web/manifest.json">
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/web/app.css">
 </head>
 <body>
 <div id="app">
-  <!-- Sign in -->
-  <section id="login-view" class="login-view" aria-label="Sign in">
-    <div class="ambient" aria-hidden="true"><i class="orb orb-a"></i><i class="orb orb-b"></i><i class="orb orb-c"></i><i class="grain"></i></div>
-    <div class="login-intro">
-      <div class="brand brand-hero">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M18.5 13.5 34 24 18.5 34.5Z"/></svg></span>
-        <span class="brand-word">Lumen</span>
-      </div>
-      <p class="intro-kicker">A quieter place for your library</p>
-      <h1>Every frame,<br><em>at home.</em></h1>
-      <p class="intro-copy">Your films, series and music — beautifully organized, streamed straight from your own machine. No accounts to rent. No cloud to feed.</p>
-      <ul class="intro-points">
-        <li><span class="point-dot"></span>Direct play, instant seek</li>
-        <li><span class="point-dot"></span>Private by design</li>
-        <li><span class="point-dot"></span>Small footprint, big picture</li>
-      </ul>
-    </div>
-    <div class="login-panel">
-      <div class="login-card">
-        <div class="login-card-head">
-          <span class="eyebrow">Private screening room</span>
-          <h2>Welcome back</h2>
-          <p>Sign in to <strong id="login-server-name">your media server</strong></p>
-        </div>
-        <form id="login-form" novalidate>
-          <div class="field">
-            <label for="login-username">Username</label>
-            <input id="login-username" name="username" type="text" autocomplete="username" list="user-suggestions" placeholder="Who is watching?" spellcheck="false" autocapitalize="none" required>
-            <datalist id="user-suggestions"></datalist>
-          </div>
-          <div class="field">
-            <label for="login-password">Password</label>
-            <div class="password-wrap">
-              <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="Your password" required>
-              <button type="button" id="toggle-password" class="icon-btn password-toggle" aria-label="Show password" title="Show password"></button>
-            </div>
-          </div>
-          <div id="login-error" class="form-error" role="alert" hidden></div>
-          <button type="submit" id="login-submit" class="btn btn-primary btn-block btn-lg"><span class="btn-label">Sign in</span><span class="spinner" aria-hidden="true"></span></button>
-        </form>
-        <p class="login-hint">First run? The administrator password is printed once in the server terminal.</p>
-        <div class="login-card-foot"><span class="status-dot"></span><span id="login-status">Connecting to Lumen…</span></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Signed-in shell -->
-  <div id="shell" class="shell hidden">
-    <div id="sidebar-scrim" class="sidebar-scrim"></div>
-    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
-      <a class="brand sidebar-brand" href="#/home" aria-label="Lumen home">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M18.5 13.5 34 24 18.5 34.5Z"/></svg></span>
-        <span class="brand-word">Lumen</span>
-      </a>
-      <nav class="sidebar-nav">
-        <span class="nav-label">Discover</span>
-        <a class="nav-link" href="#/home" data-nav="home"><span class="nav-ico" data-icon="home"></span><span>Home</span></a>
-        <a class="nav-link" href="#/favorites" data-nav="favorites"><span class="nav-ico" data-icon="heart"></span><span>Favorites</span></a>
-        <div id="nav-libraries" class="nav-group"></div>
-        <div id="nav-admin" class="nav-group"></div>
-      </nav>
-      <div class="sidebar-spacer"></div>
-      <div class="sidebar-foot">
-        <div class="sidebar-user">
-          <span id="user-avatar" class="avatar" aria-hidden="true">L</span>
-          <span class="user-meta"><strong id="user-name">—</strong><small id="user-role">Member</small></span>
-          <button id="logout-btn" class="icon-btn" type="button" title="Sign out" aria-label="Sign out" data-icon-btn="logout"></button>
-        </div>
-        <p class="sidebar-version"><span class="status-dot"></span><span id="sidebar-version-text">Lumen</span></p>
-      </div>
-    </aside>
-    <div class="workspace">
-      <header class="topbar">
-        <button id="menu-toggle" class="icon-btn menu-toggle" type="button" aria-label="Open navigation" data-icon-btn="menu"></button>
-        <form id="search-form" class="search-box" role="search">
-          <span class="search-ico" data-icon="search"></span>
-          <input id="search-input" type="search" placeholder="Search films, shows, music…" aria-label="Search your library" autocomplete="off" spellcheck="false">
-          <button type="button" id="search-clear" class="search-clear hidden" aria-label="Clear search" data-icon-btn="close"></button>
-        </form>
-        <div class="topbar-right">
-          <a href="#/admin" id="top-admin" class="btn btn-ghost btn-sm hidden"><span data-icon="sliders"></span><span>Console</span></a>
-          <span class="top-avatar avatar" id="top-avatar" aria-hidden="true">L</span>
-        </div>
-      </header>
-      <main id="view" class="view" tabindex="-1"></main>
-    </div>
+  <aside id="sidebar" aria-label="主导航">
+    <a class="brand" href="#/" aria-label="Lumen 首页"><span class="brand-mark" aria-hidden="true"></span><span><b>Lumen</b><small>你的局域网媒体中心</small></span></a>
+    <nav class="nav-group"><a class="nav-link" href="#/" data-nav="home"><span class="nav-ico" data-ico="home"></span><span>首页</span></a></nav>
+    <div class="nav-caption">媒体库</div>
+    <nav id="nav-libs" class="nav-group"><div class="nav-loading">正在载入媒体库…</div></nav>
+    <div class="nav-spacer"></div>
+    <nav class="nav-group nav-bottom"><a class="nav-link" href="#/admin" data-nav="admin"><span class="nav-ico" data-ico="sliders"></span><span>自动化与设置</span></a></nav>
+    <div class="side-foot"><span class="lan-dot"></span><span>局域网开放 · 免登录</span><small id="side-version">Lumen</small></div>
+  </aside>
+  <div id="scrim" aria-hidden="true"></div>
+  <div class="main-wrap">
+    <header class="topbar">
+      <button id="menu-btn" class="icon-btn menu-btn" aria-label="打开导航"><span data-ico="menu"></span></button>
+      <form id="search-form" class="search" role="search"><span data-ico="search"></span><input id="search-input" type="search" placeholder="搜索电影、剧集、音乐…" autocomplete="off" aria-label="搜索媒体库"><button type="button" id="search-clear" class="search-clear" aria-label="清空搜索" hidden>×</button></form>
+      <div class="top-meta"><span class="pill"><span class="lan-dot"></span>原画直连</span><span class="avatar" id="avatar">客</span><span class="hello" id="hello"></span></div>
+    </header>
+    <main id="view" class="view" tabindex="-1"><div class="loading-page"><span class="spinner"></span><span>正在打开媒体中心…</span></div></main>
   </div>
-
-  <!-- Overlays -->
-  <div id="detail" class="detail-layer hidden" role="dialog" aria-modal="true" aria-label="Title details"><div id="detail-content" class="detail-content"></div></div>
-  <div id="player" class="player-layer hidden" role="dialog" aria-modal="true" aria-label="Player"><div class="player-shell" id="player-shell"></div></div>
-  <div id="modal" class="modal-layer hidden" role="dialog" aria-modal="true"><div id="modal-card" class="modal-card"></div></div>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </div>
-<noscript><div class="noscript">Lumen needs JavaScript to show your library. You can still connect with any Emby-compatible app.</div></noscript>
+<div id="detail" class="overlay hidden" role="dialog" aria-modal="true" aria-label="媒体详情"><div id="detail-card" class="detail-card"><button class="icon-btn overlay-close" data-close="detail" aria-label="关闭详情"><span data-ico="close"></span></button><div id="detail-content"></div></div></div>
+<div id="player" class="overlay player-overlay hidden" role="dialog" aria-modal="true" aria-label="播放器"><div class="player-shell"><div class="player-head"><button class="icon-btn" data-close="player" aria-label="返回"><span data-ico="back"></span></button><div class="player-title-wrap"><strong id="player-title"></strong><small id="player-sub"></small></div><span class="pill">原画直连</span></div><div class="player-stage"><video id="video" controls playsinline preload="metadata"></video><div id="player-msg" class="player-msg" hidden></div></div><div class="player-foot"><span id="player-hint">支持外挂文本字幕 · 播放进度自动保存</span><button class="btn btn-outline btn-sm" data-close="player">结束播放</button></div></div></div>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true"><div id="modal-card" class="modal-card"></div></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<noscript>请启用浏览器 JavaScript 以使用 Lumen 媒体中心。</noscript>
 <script src="/web/app.js" defer></script>
 </body>
 </html>

@@ -1,18 +1,1 @@
-{
-  "name": "Lumen",
-  "short_name": "Lumen",
-  "description": "Your library, beautifully lit.",
-  "start_url": "/web/",
-  "scope": "/",
-  "display": "standalone",
-  "background_color": "#0b0d11",
-  "theme_color": "#0b0d11",
-  "icons": [
-    {
-      "src": "/favicon.ico",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    }
-  ]
-}
+{"name":"Lumen 媒体中心","short_name":"Lumen","description":"局域网轻量媒体中心，原画播放与自动采集","lang":"zh-CN","start_url":"/","display":"standalone","background_color":"#0d1018","theme_color":"#0d1018","icons":[]}

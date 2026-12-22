@@ -23,46 +23,58 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --lib
 
-  live-protocol:
-    name: Live Emby protocol E2E (real ffmpeg)
+  integration:
+    name: Protocol + automation E2E (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: protocol
+            command: node tests/e2e.mjs
+          - shard: automation
+            command: node tests/automation.mjs
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install ffmpeg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # FFmpeg is only a test-fixture generator here. The Lumen binary never launches it.
+      - name: Install FFmpeg for synthetic fixtures
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Generate real media fixtures
         run: python3 scripts/make_fixtures.py --out "$RUNNER_TEMP/lumen-media" --ffmpeg ffmpeg
       - name: Build debug server
         run: cargo build --locked
-      - name: Run 22-test live suite
+      - name: Start fresh LAN-open server
         run: |
           set -euo pipefail
           export LUMEN_BIND=127.0.0.1:18096
-          export LUMEN_DATA_DIR="$RUNNER_TEMP/lumen-data"
-          export LUMEN_ADMIN_USER=admin
-          export LUMEN_ADMIN_PASSWORD=lumen-e2e-pass
-          export LUMEN_SERVER_NAME='Lumen CI'
-          export LUMEN_FFMPEG=ffmpeg
-          export LUMEN_FFPROBE=ffprobe
-          export LUMEN_MAX_TRANSCODES=2
-          export LUMEN_TRANSCODE_IDLE_SECS=30
-          export LUMEN_MOVIES="$RUNNER_TEMP/lumen-media/Movies"
-          export LUMEN_TVSHOWS="$RUNNER_TEMP/lumen-media/TV"
-          export LUMEN_MUSIC="$RUNNER_TEMP/lumen-media/Music"
+          export LUMEN_DATA_DIR="$RUNNER_TEMP/lumen-data-${{ matrix.shard }}"
+          export LUMEN_LOCAL_USER=客厅
+          export LUMEN_AUTOMATION_POLL_SECS=5
+          export LUMEN_RATE_LIMIT_BACKOFF_SECS=1
+          export LUMEN_ASSRT_MIN_INTERVAL_MS=50
+          export LUMEN_DOWNLOAD_IDLE_SECS=3
+          export LUMEN_DOWNLOAD_TIMEOUT_SECS=30
           export RUST_LOG=info
           ./target/debug/lumen > lumen.log 2>&1 &
           for attempt in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18096/health; then break; fi
             sleep 0.5
           done
-          sleep 3
-          node tests/e2e.mjs
+          curl -fsS http://127.0.0.1:18096/health
+      - name: Run ${{ matrix.shard }} suite
+        env:
+          LUMEN_TEST_BASE: http://127.0.0.1:18096
+          LUMEN_TEST_MEDIA: ${{ runner.temp }}/lumen-media
+        run: ${{ matrix.command }}
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: lumen-ci-server-log
+          name: lumen-${{ matrix.shard }}-server-log
           path: lumen.log
           if-no-files-found: ignore
