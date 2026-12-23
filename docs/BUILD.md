@@ -1,6 +1,6 @@
-# Lumen 构建指南（v0.4.0）
+# Lumen 构建指南（v0.5.1）
 
-Lumen v0.4 是单个 Rust 可执行文件：中文网页 HTML/CSS/JS（含链接目录与 v0.4 观看后回收/音乐网关模块）在编译时嵌入，SQLite 通过 bundled 特性编译，HTTPS 客户端使用 rustls。**运行和构建 Lumen 本体都不需要 FFmpeg、FFprobe、Node.js 或 Python。** 只有生成测试媒体素材时才另需 FFmpeg 与 Python 标准库。
+Lumen v0.5 是单个 Rust 可执行文件：中文网页 HTML/CSS/JS（含链接目录、观看后回收/音乐网关和 v0.5 存储/转存管理模块）在编译时嵌入，SQLite 通过 bundled 特性编译，HTTPS 客户端使用 rustls。新增 `sha1` 用于官方上传摘要，OpenList 与 115 适配均在进程内。**运行和构建 Lumen 本体都不需要 FFmpeg、FFprobe、Node.js 或 Python。** 只有生成测试媒体素材时才另需 FFmpeg 与 Python 标准库。
 
 ## 1. 前置条件
 
@@ -60,7 +60,7 @@ cargo build --release --locked
 
 ### GNU/UCRT（本次交付测量所用）
 
-本次 v0.4 的 Windows x64 release 由 x86_64-pc-windows-gnu 目标、使用 WinLibs MinGW-w64 GCC 16.2.0（POSIX 线程、SEH、UCRT）构建。该工具链是开发环境下载的临时编译器，不随仓库分发。命令形状：
+本次 v0.5.1 的 Windows x64 release 由 x86_64-pc-windows-gnu 目标、使用 WinLibs MinGW-w64 GCC 16.2.0（POSIX 线程、SEH、UCRT）构建。该工具链是开发环境下载的临时编译器，不随仓库分发。命令形状：
 
 ~~~powershell
 cargo +stable-x86_64-pc-windows-gnu build --release --locked --target x86_64-pc-windows-gnu
@@ -87,7 +87,7 @@ Cargo.toml 中主要依赖：
 | roxmltree、zip、encoding_rs、url | XML 解析、ZIP 内 SRT、编码识别、URL 处理 |
 | serde / serde_json、log / env_logger 等 | DTO、配置与日志 |
 
-v0.4 延续无转码模块、无 ffmpeg/ffprobe 调用和外部进程探测；Subsonic 与生命周期引擎均为进程内 Rust 模块，无 Go 或额外 sidecar；媒体信息、容器基础参数和内嵌字幕轨均由纯 Rust 读取。链接条目不做本地媒体探测或持久化缓存。tokio 的 process feature 仍可能出现在依赖特性列表里（通用依赖声明残留），但产品运行路径没有启动外部媒体进程；这不影响“无外部工具依赖”的实际行为。测试生成素材的 FFmpeg 调用位于独立的 scripts/make_fixtures.py，不在可执行文件中。
+v0.5 延续无转码模块、无 ffmpeg/ffprobe 调用和外部进程探测；Subsonic、生命周期、存储适配与转存队列均为进程内 Rust 模块，无 Go 或额外 sidecar；OpenList 是可选的外部服务，不是构建/运行 Lumen 的必要组件；媒体信息、容器基础参数和内嵌字幕轨均由纯 Rust 读取。链接条目不做本地媒体探测或持久化缓存。tokio 的 process feature 仍可能出现在依赖特性列表里（通用依赖声明残留），但产品运行路径没有启动外部媒体进程；这不影响“无外部工具依赖”的实际行为。测试生成素材的 FFmpeg 调用位于独立的 scripts/make_fixtures.py，不在可执行文件中。
 
 release profile：
 
@@ -102,7 +102,7 @@ debug = false
 incremental = false
 ~~~
 
-目标是体积优先：opt-level z、全 LTO、单代码单元、panic abort、剥离符号。代价是 release 编译较慢、二进制行为与调试构建在 panic 策略上不同。本次 v0.4 最终本地 release（--locked）在修复权限撤回后重新构建完成耗时 32.00 秒（已有依赖缓存，仅作参考），产物 **4,790,272 字节 = 4.568 MiB**，SHA-256 dc8c2061f673fb881820938bc5956e0f85574b8e6b39414d20be65a3172b5d97；最终库和 release 构建均无编译 warning。97 项自动化测试运行在最终源码的 debug 二进制上；release 独立确认了启动扫描 10 项、健康检查、v0.4 管理默认值与空载资源测量，没有声称对 release 重跑了全部协议测试。自动化组合长跑偶发超时见测试指南。没有把 cargo fmt/clippy 作为门槛，也不虚称运行过它们。
+目标是体积优先：opt-level z、全 LTO、单代码单元、panic abort、剥离符号。代价是 release 编译较慢、二进制行为与调试构建在 panic 策略上不同。本次 v0.5.1 最终本地 GNU release（--locked，复用依赖缓存）完成耗时 **35.07s**（仅作参考），产物 **5,045,248 字节 ≈ 4.8115 MiB**，SHA-256 `dea53e8d56e45499f8eba0741cd7c25061c83acc150a366608b089a0ed4b0d73`；最终 release 构建无编译 warning。最终源码通过 **115 项**本地测试：GNU debug 的 Rust 库单测 57 项；最终 GNU release 上的 Node 集成核心 E2E 16、自动化 8、链接 8、生命周期/音乐 11、转存 15，共 58 项。自动化使用测试专用短超时环境，v05 最终 run `mxzufc5a`。经用户明确授权，最终 release 另对真实 OpenList 和 115 做了极小规模探针验证（详见[真实验证报告](REAL-VALIDATION.md)），不等同于批量、压力或生产 SLA 验证。v0.5.0 的 112 项、空载内存与历史测量仍见 [MEASUREMENTS](MEASUREMENTS.md)；v0.5.1 未重新做空载内存测量。没有把 cargo fmt/clippy 作为门槛，也不虚称运行过它们。
 
 ## 6. 测试素材与本地运行
 

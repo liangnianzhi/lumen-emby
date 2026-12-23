@@ -1,4 +1,6 @@
-# 协议与兼容性说明（v0.4.0，Emby + Subsonic）
+# 协议与兼容性说明（v0.5.1，Emby + Subsonic）
+
+> v0.5 保留本页 v0.4 的协议实现范围，并沿用至 0.5.1（该补丁修复真实 115 回放定位与手动回收统计，不新增协议）。新增的是云端资源流转/管理 API，不改变 `/emby`、`/rest` 认证轮廓：OpenList `openlist` 与自传 `cloud115_upload` 产物作为虚拟可播条目，音频/视频仍无转码。远端适配和未验证边界见 [TRANSFER](TRANSFER.md)，不要把 v0.5 的存储适配当作新增 Emby 官方认证或更多客户端实联。v0.5.1 对真实 115 自传音频探针验证了同一媒体代理的 Range/完整字节响应；仍未实联第三方 Emby 客户端，证据见[真实验证报告](REAL-VALIDATION.md)。
 
 Lumen 用 Rust 从零实现面向自用浏览、直接播放与媒体自动化的 Emby 风格 HTTP API。本页说明当前**实际实现范围**，不是 Emby 官方认证，也不代表每款商业客户端已逐一实测。v0.1 的转码、HLS、登录后台已删除；v0.2 的密码/用户管理界面也不再由网页或路由暴露。实现见 [lib.rs](../src/lib.rs)、[media.rs](../src/media.rs)；历史调研在 docs/research，仅作背景。v0.4 另在同一进程新增 [Subsonic/OpenSubsonic 音乐网关](SUBSONIC.md)，使用独立的 /rest 路由与凭据；它不是 Emby 的一部分，也不消耗 Emby 的 LAN-open 免登录。
 

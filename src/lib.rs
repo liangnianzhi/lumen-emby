@@ -4,6 +4,7 @@ pub mod admin;
 pub mod auth;
 pub mod automation;
 pub mod catalog;
+pub mod cloud;
 pub mod config;
 pub mod db;
 pub mod dto;
@@ -21,6 +22,7 @@ pub mod scanner;
 pub mod state;
 pub mod subsonic;
 pub mod timeutil;
+pub mod transfer;
 pub mod util;
 pub mod web;
 
@@ -50,6 +52,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/lumen/admin/subtitles/:id/retry", post(automation::api::retry_subtitle))
         .route("/lumen/admin/subtitles/:id", delete(automation::api::delete_subtitle))
         .route("/lumen/admin/settings", put(automation::api::update_settings))
+        .route("/lumen/admin/storages", get(cloud::list_storages_api).post(cloud::create_storage))
+        .route("/lumen/admin/storages/:id", put(cloud::update_storage).patch(cloud::update_storage).delete(cloud::delete_storage))
+        .route("/lumen/admin/storages/:id/check", post(cloud::check_storage_api))
+        .route("/lumen/admin/storages/:id/list", get(cloud::list_storage_api))
+        .route("/lumen/admin/transfers", get(transfer::transfers_snapshot).post(transfer::create_transfer))
+        .route("/lumen/admin/transfers/:id", delete(transfer::delete_transfer))
+        .route("/lumen/admin/transfers/:id/retry", post(transfer::retry_transfer))
+        .route("/lumen/admin/transfers/:id/reclaim", post(transfer::reclaim_transfer))
         .route("/lumen/admin/lifecycle/sweep", post(automation::api::lifecycle_sweep));
 
     let app = Router::new()
@@ -61,6 +71,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/web/app.js", get(web::js))
         .route("/web/admin-v03.js", get(web::admin_js))
         .route("/web/admin-v04.js", get(web::admin_v04_js))
+        .route("/web/admin-v05.js", get(web::admin_v05_js))
         .route("/web/manifest.json", get(web::manifest))
         .route("/favicon.ico", get(web::favicon))
         // System and authentication

@@ -41,6 +41,7 @@ pub async fn poll(state: &Arc<AppState>, source: &Source) -> Result<PollOutcome,
         "url" => poll_direct(source),
         "telegram" => poll_telegram(state, source).await,
         "cloud115" => poll_115(state, source).await,
+        "openlist" => poll_openlist(state, source).await,
         other => Err(format!("不支持的来源类型：{other}")),
     }
 }
@@ -244,12 +245,12 @@ async fn poll_115(state: &Arc<AppState>, source: &Source) -> Result<PollOutcome,
     let mut items = Vec::new(); let mut warnings = Vec::new(); let mut next = offset + files.len();
     for file in &files {
         let file_id = file.get("file_id").or_else(|| file.get("fid")).map(|v| v.to_string()).unwrap_or_default();
-        let name = file.get("file_name").or_else(|| file.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+        let name = file.get("file_name").or_else(|| file.get("name")).or_else(|| file.get("fn")).and_then(Value::as_str).unwrap_or("").to_string();
         if name.is_empty() || !supported(&name) { continue; }
-        let pick = file.get("pick_code").and_then(Value::as_str).map(str::to_string).unwrap_or_default();
+        let pick = file.get("pick_code").or_else(|| file.get("pc")).and_then(Value::as_str).map(str::to_string).unwrap_or_default();
         if pick.is_empty() { warnings.push(format!("115 文件「{}」缺少 pick_code，已跳过", trunc(&name, 80))); continue; }
         match fetch_115_url(&client, base, token, &pick).await {
-            Ok(url) => items.push(Discovered { dedupe: format!("115:{file_id}"), title: name.clone(), url, headers: json!({"_lumen_pick_code":pick}), file_name: Some(name), size: file.get("file_size").or_else(|| file.get("size")).and_then(Value::as_i64) }),
+            Ok(url) => items.push(Discovered { dedupe: format!("115:{file_id}"), title: name.clone(), url, headers: json!({"_lumen_pick_code":pick}), file_name: Some(name), size: file.get("file_size").or_else(|| file.get("size")).or_else(|| file.get("fs")).and_then(Value::as_i64) }),
             Err(e) => warnings.push(format!("115 文件「{}」已跳过：{}", trunc(&name, 80), e)),
         }
     }
@@ -258,6 +259,15 @@ async fn poll_115(state: &Arc<AppState>, source: &Source) -> Result<PollOutcome,
     Ok(PollOutcome { items, cursor: Some(next.to_string()), warnings })
 }
 
+async fn poll_openlist(state:&Arc<AppState>,source:&Source)->Result<PollOutcome,String>{
+    let sid=cfg(source,"storage_id").trim(); if sid.is_empty(){return Err("OpenList 来源缺少存储连接".into());}
+    let base=crate::cloud::clean_vfs_path(cfg(source,"path"),true)?;
+    let entries=crate::cloud::list_openlist_entries(state,sid,&base).await?; let mut items=Vec::new(); let warnings=Vec::new();
+    for e in entries { if e.get("is_dir").and_then(Value::as_bool).unwrap_or(false){continue;} let name=e.get("name").and_then(Value::as_str).unwrap_or("").trim(); if name.is_empty()||name.contains(['/','\\'])||name.chars().any(char::is_control)||!supported(name){continue;}
+        let remote=if base=="/"{format!("/{name}")}else{format!("{base}/{name}")};
+        items.push(Discovered{dedupe:format!("openlist:{sid}:{remote}"),title:name.to_string(),url:String::new(),headers:json!({"_lumen_storage_id":sid,"_lumen_remote_path":remote}),file_name:Some(name.to_string()),size:e.get("size").and_then(Value::as_i64)}); }
+    let _=warnings; Ok(PollOutcome{items,cursor:None,warnings})
+}
 #[cfg(test)]
 mod tests {
     use super::*;

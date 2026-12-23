@@ -1,57 +1,71 @@
-# Lumen v0.4.0 测量记录
+# Lumen v0.5.0 测量记录（历史基线）
 
-测量日期：2026-12-22（Asia/Shanghai）。对象是修复“撤回回收权限后租约暂停”之后**重新构建的最终 v0.4.0 Windows x64 release**。旧版本或修复前构建的数字仅留作历史参考，不与本表混用。未运行跨语言基准或大规模并发压测。
+> **版本说明**：本页记录的是 2026-12-22 的 v0.5.0 发布产物、112 项测试与空载资源样本，保留作历史对比，不是当前 v0.5.1 二进制的测量。v0.5.1 最终产物为 5,045,248 字节、SHA-256 `dea53e8d56e45499f8eba0741cd7c25061c83acc150a366608b089a0ed4b0d73`，通过 115 项本地回归及一次真实小文件验证；未重新测量 v0.5.1 空载内存、吞吐或并发。当前版本事实见 [README](../README.md)、[CHANGELOG](../CHANGELOG.md) 与[真实验证报告](REAL-VALIDATION.md)。
 
-## 1. 构建与产物
+测量日期：2026-12-22（Asia/Shanghai）。对象为最终 v0.5.0 源码与 Windows x64 GNU/UCRT release。旧版本的数据仅作历史对比，不与本次结果混称。没有做跨语言基准、真实云吞吐或并发压力测试。
 
-~~~text
+## 1. 最终发布产物
+
+```text
 cargo +stable-x86_64-pc-windows-gnu build --release --locked --target x86_64-pc-windows-gnu
-Finished release profile [optimized] target(s) in 32.00s
-0 warnings（最终库和 release）
-~~~
+Finished `release` profile [optimized] target(s) in 1m 10s
+```
 
-编译器为开发机临时解压的 WinLibs MinGW-w64 GCC 16.2.0（POSIX/SEH/UCRT），Rust GNU 目标 x86_64-pc-windows-gnu；已有依赖缓存，32 秒只是该机器本次增量参考，不是首次冷编译保证。Cargo.toml release 配置：opt-level z、LTO fat、codegen-units 1、panic abort、strip symbols、debug false、incremental false。Node/Python/FFmpeg/Go 不在产品运行路径或运行时依赖中。
+- 编译器：WinLibs MinGW-w64 GCC 16.2.0（UCRT，开发期临时工具链，不随产品分发）。这是增量依赖缓存已就绪的本地构建耗时，仅作参考。
+- 构建警告：**0**。profile 为体积优先（opt-level z、LTO、单代码单元、panic abort、剥离符号）。
+- 产物大小：**5,046,272 字节 = 4.8125 MiB**。当时的交付副本 `dist/lumen-windows-x86_64.exe` 与目标 release 哈希相同；该旧副本已被 v0.5.1 替换。
+- SHA-256：`d8bf75714ff42ac62a2136d89fde8d38ccb80ee197233c278009cb7d899cf3c8`。当时清理后重新计算交付副本，哈希一致。
 
-| 产物 | 字节 | MiB |
-| --- | ---: | ---: |
-| <code>target/x86_64-pc-windows-gnu/release/lumen.exe</code> | **4,790,272** | **4.568359375**（约 4.568） |
+此二进制是单个原生进程，内嵌 Web 前端及 Rust 模块；不携带 Node、Go、FFmpeg、OpenList sidecar、测试 mock 或临时工具链。
 
-SHA-256：<code>dc8c2061f673fb881820938bc5956e0f85574b8e6b39414d20be65a3172b5d97</code>。交付副本位于被忽略的 <code>dist/lumen-windows-x86_64.exe</code>。
+## 2. Release 启动、扫描与默认行为
 
-## 2. 运行条件与空载采样
+对最终 release 建立全新数据目录，使用开发时生成的 10 项本地合成素材（Movies/TV/Music）扫描，监听 `127.0.0.1:18097`、`RUST_LOG=warn`。以下只是冒烟证据：
 
-全新数据目录，RUST_LOG=warn，只设置本地种子库环境指向开发用的临时合成素材目录（Movies/TVShows/Music）。启动扫描得到 10 个索引条目：2 Movie、2 Episode、2 Audio、1 Series、1 Season、1 MusicAlbum、1 MusicArtist。没有配置采集来源、TMDB Key、字幕任务、下载或用户播放。没有向进程注入 FFmpeg 变量，产品也无调用它。完成健康检查、GET 管理概览、默认关闭的 Subsonic 拒绝探测后空载，使用 Windows PowerShell <code>Get-Process -Id &lt;PID&gt;</code> 读取计数器，约每 0.9 秒一次。三次稳定样本一致：
+- `/health` 返回服务 `lumen`、状态 `ok`。
+- 概览 Version `0.5.0`、Architecture `x86_64`、Access `lan-open`、LoginRequired `false`、TotalItems `10`；ItemCounts：Audio 2、Episode 2、Movie 2、MusicAlbum 1、MusicArtist 1、Season 1、Series 1。MetadataProbe Native true、Ffprobe null；Transcoding Enabled false、Ffmpeg null、Idle 0、Max 0。
+- 自动化缺省返回 Storages `[]`、空任务；Lifecycle Policy：**Enabled=true、GraceSeconds=1800、IdleSeconds=7200、ReclaimDownloads=false、ReclaimRemote=false、ReclaimSubtitles=false**。Totals 为 0。SubsonicEnabled false；未保存任何测试凭据。
+- `GET /web/admin-v05.js` 返回 HTTP 200，`text/javascript; charset=utf-8`，本轮交付模块 **42,834 字节**。
+- `/rest/ping.view` 使用随意假凭据、`f=json` 返回 HTTP 200 的 Subsonic failed envelope，error code 40、openSubsonic true、serverVersion `0.5.0`；这是预期认证失败而非连接成功。
+- release 没有运行完整 112 项集成、真实上传或浏览器全流程交互；交互和协议联调在最终源码的 GNU debug 二进制作验证，见 [TESTING](TESTING.md)。
+
+## 3. 空载内存与资源（仅此场景）
+
+最终 release 在上述扫描完成后静置，三次间隔约 1.1 秒采样结果一致：
 
 | 指标 | 字节 | MiB |
 | --- | ---: | ---: |
-| WorkingSet64 | 9,728,000 | 9.27734375 |
-| PrivateMemorySize64 | 2,977,792 | 2.83984375 |
-| PeakWorkingSet64 | 9,728,000 | 9.27734375 |
-| PagedMemorySize64 | 2,977,792 | 2.83984375 |
+| WorkingSet64（含共享页） | **9,867,264** | **9.41015625**（约 9.41） |
+| PrivateMemorySize64 | **3,010,560** | **2.87109375**（约 2.87） |
+| PeakWorkingSet64 | 9,867,264 | 9.41015625 |
+| PagedMemorySize64 | 3,010,560 | 2.87109375 |
+| CPU TotalProcessorTime | 累计 0.171875 秒 | — |
+| Handles / Threads | 111 / 20 | — |
 
-同一稳定状态读到的累计 CPU TotalProcessorTime 约 0.15625 秒、Handles 111、Threads 20；首次读取后的驻留值已在该次启动达到最终相同值。对外简述：**二进制约 4.57 MiB，空载工作集约 9.28 MiB，私有提交约 2.84 MiB。** 私有提交不是整机内存占用，工作集含共享系统页；CPU 是启动到采样时累计快照，不是平均百分比。没有测量并发代理、批量下载/自动清理、字幕匹配、音乐客户端长播、大库扫描或 TMDB 大页抓取；这些不能从空载数字推断。
+解释边界：这是空载、无来源轮询中的真实网络任务、无转存/上传/回收、无并发客户端、10 项合成素材的结果。它不代表上传分片期间、视频转发高并发、长稳或供应商限流下的峰值。工作集不是承诺所有环境的固定上限；操作系统、网络、并发和缓存都会改变占用。
 
-## 3. release 实际启动核验
+### 与上一代发布对比
 
-- <code>GET /health</code> 返回 Lumen ok。
-- 管理概览 Version 0.4.0、Architecture x86_64、Access lan-open、LoginRequired false、TotalItems 10，ItemCounts 为 Audio 2、Episode 2、Movie 2、MusicAlbum 1、MusicArtist 1、Season 1、Series 1；MetadataProbe Native true、Ffprobe null；Transcoding Enabled false、Ffmpeg null。
-- automation 默认 Policy Enabled true、GraceSeconds 1800、IdleSeconds 7200、ReclaimDownloads false、ReclaimSubtitles false；Totals 全 0。Subsonic 默认 enabled false、PasswordConfigured false。
-- 默认关闭时 <code>/rest/ping.view</code> 返回协议失败壳与通用凭据错误（HTTP 200、error code 40），不因 LAN-open 放宽音乐登录。
-- 内嵌 <code>/web/admin-v04.js</code> HTTP 200，17305 字节。
-
-这只是 release 启动/默认值/占用核验，**未在 release 上重跑全部 97 项**；完整协议/自动化在最终源码 debug 构建验证，见 [TESTING.md](TESTING.md)。
-
-## 4. 与旧版本不混用
-
-| 版本 | 二进制字节 | 空载 WorkingSet 字节 | Private 字节 | 说明 |
+| 版本 | exe 字节 | 空载 WorkingSet | 空载 Private | 备注 |
 | --- | ---: | ---: | ---: | --- |
-| v0.1 | 功能与测试更少 | — | — | 早期含转码/用户雏形，不采用为当前指标 |
-| v0.2.0 | 4,460,544 | 9,306,112 | 2,818,048 | 历史记录，当时未加入链接/目录/回收/音乐 |
-| v0.3.0 | 4,609,024 | 9,453,568 | 2,834,432 | 历史记录，含链接优先/目录/内嵌字幕；无音乐网关与账本 |
-| **v0.4.0 最终** | **4,790,272** | **9,728,000** | **2,977,792** | 新增内嵌音乐网关、账本/租约/权限保护；数字为上表 |
+| v0.4.0 最终 | 4,790,272 | 9,728,000 | 2,977,792 | 97 项本地通过；旧数据仅历史参考 |
+| **v0.5.0 最终** | **5,046,272** | **9,867,264** | **3,010,560** | 新增转存/存储模块、SHA-1/OSS 上传路径、管理台 v05；112 项本地通过 |
 
-版本功能不同、环境与采样条件也未必一致，不能把差值当成严格线性因果或“更省内存”的结论。v0.4 二进制较前版增加 181,248 字节；其核心承接“不把影片副本留在本机、不做转码、链接/字幕增量索引”的路线。系统分配器及操作系统计数可能随快照波动。
+v0.5 在同样 10 项合成扫描空载下，交付二进制增加 256,000 字节（约 250 KiB），WorkingSet 增加 139,264 字节（约 136 KiB），Private 增加 32,768 字节（32 KiB）。样本量小，不能外推为长期内存曲线或供应商性能。
 
-## 5. 开发暂存与交付磁盘边界
+## 4. 本地功能测试资源与范围
 
-编译时 Cargo target 会占大量临时空间，debug 可执行文件也远大于 release；开发所需的平台工具链、测试素材生成器与 fixture 同样不属于产品数据，均不提交 GitHub。.gitignore 排除 target/.devtools/dist/data 等。运行时的持久化主体是 <code>data_dir/lumen.db</code>（索引、设置、账本等），外加按需的小 SRT；Opt-in 显式下载模式才会有新的本地媒体文件，默认 link 不落盘海报或视频。自动字幕文本通常仅几十 KB 每份，具体取决于内容。浏览器和第三方播放器是独立进程，不在这组内存表内。最终收尾已删除工作区的 `target/`（清理前约 2,016 MiB）以及本轮自行下载/生成的 Temp `lumen-*` 工具链、FFmpeg、素材/测试数据/中间二进制（合计约 3,470 MiB），共释放开发暂存约 5,486 MiB（约 5.36 GiB）。工作区清理后约 **6 MiB**，包含源码、测试、脚本、文档和保留的 `dist/lumen-windows-x86_64.exe`（4.57 MiB）；不含用户数据或系统级 Cargo 全局缓存。以上是开发缓存清理量，不是 Lumen 运行内存或线上流量。
+- 库测试 54 passed，`.lib` 目标 GNU debug，测试执行约 7 秒量级（不含首次依赖编译）。集成脚本：核心 16、自动化 8、链接 8、生命周期/音乐 11、转存 15；合计 112。v0.5 修改环境回退后通过共享 `LUMEN_TEST_BASE` 在全新实例重跑 15/15（run `mxyskwxj`）。
+- 最终转存模拟服务是 Node 内置模块本地进程，假凭据仅用于临时目录；上传精确字节是小型合成字节流，不是完整视频编码/实时播放性能测试。
+- 未执行真实 115/OpenList 账号上传、真实供应商删除、真实媒体客户端矩阵、Linux/macOS 本地构建、GitHub Actions 远端执行、压测或跨日浸泡。仅以模拟协议证据说明实现路径，不提供云服务 SLA。
+
+## 5. 构建缓存清理与最终交付体积
+
+测试和 release 验证结束后，已停止调试服务与 PowerShell 终端、确认没有 `lumen` 进程，删除工作区构建产物及本次创建的临时工具/夹具/运行目录。近似清理量（目录测量按 MiB，系统按 1024 换算）：
+
+- 工作区 `target/` 2,348.8 MiB，浏览器临时目录约 0.1 MiB。
+- 系统 Temp 中本次工具链与下载材料：解压的 WinLibs 1,628.9 MiB、FFmpeg 解压 329.2 MiB、FFmpeg zip 113.9 MiB，以及下载分片/归档约 808.2 MiB。
+- Temp 合成素材 7.1 MiB 及约 20.7 MiB 的多轮临时测试数据库/输出；合计 Temp 清理约 2,908 MiB。本次创建的 `lumen-v05-*`、工具链和夹具均已清除，复查没有匹配的临时 `lumen*` 残留。
+- 工作区与 Temp 合计约 **5,257 MiB ≈ 5.13 GiB**。这些是开发期缓存/工具，不属于产品运行需求；Cargo/Rust 全局依赖缓存在工作区之外，是用户级开发缓存，未列入交付清理。
+
+清理后复查工作区：**67 个文件，总 6,374,236 字节 ≈ 6.08 MiB**，其中交付二进制 5,046,272 字节，其余是源码、内嵌前端原文件、测试、脚本、文档、构建清单与许可证。没有 `target`、`.devtools`、`.dsh-browser`、`data` 或测试凭据数据库；交付物位于仓库源码与 `dist/lumen-windows-x86_64.exe`。

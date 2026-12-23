@@ -65,6 +65,7 @@ fn settings_view(state: &Arc<AppState>) -> Value {
         "LifecycleEnabled": get("lifecycle_enabled") != "0",
         "LifecycleReclaimDownloads": get("lifecycle_reclaim_downloads") == "1",
         "LifecycleReclaimSubtitles": get("lifecycle_reclaim_subtitles") == "1",
+        "LifecycleReclaimRemote": get("lifecycle_reclaim_remote") == "1",
         "LifecycleGraceSeconds": get("lifecycle_grace_secs").parse::<i64>().unwrap_or(1800),
         "LifecycleIdleSeconds": get("lifecycle_idle_secs").parse::<i64>().unwrap_or(7200),
         // Credentials are write-only: report whether access is available, never echo secret material.
@@ -84,6 +85,9 @@ fn automation_view(state: &Arc<AppState>) -> AppResult<Value> {
         "Catalog": crate::catalog::list_entries(&state.db, 200)?,
         "LinkCounts": crate::links::link_counts(&state.db)?,
         "Lifecycle": crate::lifecycle::overview(state)?,
+        "Storages": crate::cloud::storages_view(state)?,
+        "Transfers": crate::transfer::transfer_overview(state)?,
+        "Libraries": state.db.list_libraries()?.iter().map(|l| json!({"Id": l.id, "Name": l.name, "CollectionType": l.collection_type})).collect::<Vec<_>>(),
         "Counts": automation_counts(&state.db)?
     }))
 }
@@ -101,15 +105,35 @@ fn validate_config(state: &AppState, kind: &str, config: &Value) -> Result<(), S
         "url" => { let u = text("url"); check_url(&u)?; if u.chars().count() > 4096 { return Err("链接过长".into()); } }
         "telegram" => { if text("bot_token").is_empty() { return Err("请填写 Telegram Bot Token".into()); } if text("chat_id").is_empty() { return Err("请填写频道 Chat ID（例如 -1001234567890）".into()); } let b = text("api_base"); if !b.is_empty() { check_url(&b)?; } }
         "cloud115" => { if text("access_token").is_empty() { return Err("请填写 115 开放平台访问令牌".into()); } let b = text("api_base"); if !b.is_empty() { check_url(&b)?; } }
+        "openlist" => {
+            let sid=text("storage_id"); if sid.is_empty(){return Err("请选择 OpenList 存储连接".into());}
+            let s=crate::cloud::get_storage(&state.db,&sid).map_err(|e|e.to_string())?.ok_or_else(||"存储连接不存在".to_string())?;
+            if s.kind!="openlist"{return Err("OpenList 来源必须关联 OpenList 存储连接".into());} if !s.enabled{return Err("所选 OpenList 存储连接已停用".into());}
+            crate::cloud::clean_vfs_path(&text("path"),true)?;
+        }
         "tmdb" => {
+            if !text("delivery").is_empty(){return Err("TMDB 目录来源不支持 delivery 选项".into());}
             let media_type = text("media_type"); if !matches!(media_type.as_str(), "movie" | "tv") { return Err("目录类型只支持电影 movie 或剧集 tv".into()); }
             let chart = text("chart"); if !matches!(chart.as_str(), "trending_day" | "trending_week" | "popular" | "top_rated" | "now_playing" | "upcoming" | "on_the_air" | "airing_today") { return Err("不支持的 TMDB 榜单".into()); }
             if (media_type == "movie" && matches!(chart.as_str(), "on_the_air" | "airing_today")) || (media_type == "tv" && matches!(chart.as_str(), "now_playing" | "upcoming")) { return Err("该榜单不适用于所选目录类型".into()); }
             if let Some(pages) = config.get("pages").and_then(Value::as_u64) { if !(1..=3).contains(&pages) { return Err("榜单页数应为 1–3".into()); } }
         }
-        _ => return Err("来源类型只支持 rss、atom、url、telegram、cloud115 或 tmdb".into()),
+        _ => return Err("来源类型只支持 rss、atom、url、telegram、cloud115、openlist 或 tmdb".into()),
     }
-    let _ = state; Ok(())
+    if kind!="tmdb" {
+        let delivery=text("delivery"); let delivery=if delivery.is_empty(){"link"}else{delivery.as_str()};
+        if !matches!(delivery,"link"|"download"|"transfer"){return Err("delivery 只支持 link（按需播放）、download（下载到媒体库）或 transfer（转存到存储）".into());}
+        if kind=="openlist" && delivery=="download"{return Err("OpenList 来源支持 link 或 transfer；不直接下载到本地媒体库".into());}
+        if delivery=="transfer" {
+            // OpenList sources use storage_id for browsing. For them a distinct upload destination may be supplied; other source kinds keep storage_id as the destination.
+            let explicit_target=text("target_storage_id"); let sid=if kind=="openlist" && !explicit_target.is_empty(){explicit_target}else{text("storage_id")}; if sid.is_empty(){return Err("转存模式必须选择目标存储连接".into());}
+            let s=crate::cloud::get_storage(&state.db,&sid).map_err(|e|e.to_string())?.ok_or_else(||"目标存储连接不存在".to_string())?; if !s.enabled{return Err("目标存储连接已停用".into());}
+            let retention=text("retention"); if !retention.is_empty()&&!matches!(retention.as_str(),"keep"|"ephemeral"){return Err("retention 只支持 keep（保留）或 ephemeral（看完回收）".into());}
+            let target=text("target_path"); if target.chars().count()>1024{return Err("云端目标路径或目录 ID 过长".into());}
+            if s.kind=="openlist"{crate::cloud::clean_vfs_path(if target.is_empty(){"/"}else{&target},true)?;}else{let digits=target.strip_prefix("U_1_").unwrap_or(&target);if !digits.is_empty()&&(digits.len()>20||!digits.chars().all(|c|c.is_ascii_digit())){return Err("115 目标目录请留空（使用连接默认目录）、填数字 ID 或 U_1_<数字>".into());}}
+        }
+    }
+    Ok(())
 }
 
 /// POST /Lumen/Admin/Sources
@@ -252,7 +276,7 @@ pub async fn update_settings(State(state): State<Arc<AppState>>, Extension(ctx):
     let clear_tmdb = json_bool(&value, "clear_tmdb").unwrap_or(false);
     // Validate every lifecycle value before writing anything, keeping settings updates atomic.
     let mut lifecycle_bools: Vec<(&str, bool)> = Vec::new();
-    for key in ["lifecycle_enabled", "lifecycle_reclaim_downloads", "lifecycle_reclaim_subtitles"] {
+    for key in ["lifecycle_enabled", "lifecycle_reclaim_downloads", "lifecycle_reclaim_subtitles", "lifecycle_reclaim_remote"] {
         if let Some(v) = json_bool(&value, key) { lifecycle_bools.push((key, v)); }
     }
     let mut lifecycle_ints: Vec<(&str, i64)> = Vec::new();

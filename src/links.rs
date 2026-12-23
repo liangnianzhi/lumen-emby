@@ -100,6 +100,16 @@ pub async fn resolve_link(state: &AppState, link_id: &str) -> Result<ResolvedLin
             let url = crate::automation::sources::resolve_115_source_pick(state, source_id, &target.target).await?;
             Ok(ResolvedLink { url: http_url(&url)?, headers: Vec::new() })
         },
+        "openlist" => {
+            let sid = target.headers.get("storage_id").and_then(Value::as_str).ok_or_else(|| "OpenList 存储引用缺失".to_string())?;
+            let (url, headers) = crate::cloud::resolve_remote(state, sid, "openlist", &target.target).await?;
+            Ok(ResolvedLink { url: http_url(&url)?, headers })
+        },
+        "cloud115_upload" => {
+            let sid = target.headers.get("storage_id").and_then(Value::as_str).ok_or_else(|| "115 存储引用缺失".to_string())?;
+            let (url, headers) = crate::cloud::resolve_remote(state, sid, "cloud115_upload", &target.target).await.map_err(|e| { log::warn!("115 上传回放解析失败：{e}"); e })?;
+            Ok(ResolvedLink { url: http_url(&url)?, headers })
+        },
         _ => Err("不支持的链接提供方".into()),
     }
 }
@@ -153,14 +163,16 @@ pub fn ingest(state: &AppState, source: &Source, d: &crate::automation::Discover
     media.path = String::new(); media.size_bytes = item.size_bytes; media.container = ext.clone(); media.etag = id.clone();
     media.streams = vec![StoredStream { index: 0, stream_type: if is_audio_item { "Audio".into() } else { "Video".into() }, ..Default::default() }];
     item.media = Some(media);
-    let provider = match source.kind.as_str() { "telegram" => "telegram", "cloud115" => "cloud115", _ => "http" };
+    let provider = match source.kind.as_str() { "telegram" => "telegram", "cloud115" => "cloud115", "openlist" => "openlist", "cloud115_upload" => "cloud115_upload", _ => "http" };
     let target = match provider {
         "telegram" => d.headers.get("_lumen_file_path").and_then(Value::as_str).map(str::to_string).ok_or_else(|| AppError::BadRequest("Telegram 文件引用缺失".into()))?,
         "cloud115" => d.headers.get("_lumen_pick_code").and_then(Value::as_str).map(str::to_string).ok_or_else(|| AppError::BadRequest("115 pick_code 缺失".into()))?,
+        "openlist" => d.headers.get("_lumen_remote_path").and_then(Value::as_str).map(str::to_string).ok_or_else(|| AppError::BadRequest("OpenList 上传对象引用缺失".into()))?,
+        "cloud115_upload" => d.headers.get("_lumen_remote_locator").and_then(Value::as_str).map(str::to_string).ok_or_else(|| AppError::BadRequest("115 上传对象引用缺失".into()))?,
         _ => http_url(&d.url).map_err(AppError::BadRequest)?,
     };
     let target_id = random_hex(12);
-    let headers = if provider == "http" { json!({}) } else { json!({"source_id": source.id}) };
+    let headers = match provider { "http" => json!({}), "openlist" | "cloud115_upload" => json!({"storage_id": d.headers.get("_lumen_storage_id").cloned().unwrap_or(Value::Null)}), _ => json!({"source_id": source.id}) };
     // The reference row, item row and dedupe tombstone are committed together; a failure cannot burn a feed item.
     let mut conn = state.db.conn.lock().map_err(|_| dberr("lock poisoned"))?;
     let tx = conn.transaction().map_err(dberr)?;

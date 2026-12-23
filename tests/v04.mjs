@@ -157,7 +157,7 @@ async function subRaw(endpoint, params, headers = {}) {
 function subOk(r, label) {
   if (r.status !== 200 || !r.body) throw new Error(label + ': expected Subsonic response, got HTTP ' + r.status + ': ' + r.text.slice(0, 800));
   if (r.body.status !== 'ok') throw new Error(label + ': Subsonic failed: ' + JSON.stringify(r.body.error) + ' ' + r.text.slice(0, 500));
-  assert.equal(r.body.version, '1.16.1'); assert.equal(r.body.type, 'lumen'); assert.equal(r.body.serverVersion, '0.4.0'); assert.equal(r.body.openSubsonic, true);
+  assert.equal(r.body.version, '1.16.1'); assert.equal(r.body.type, 'lumen'); assert.equal(r.body.serverVersion, '0.5.1'); assert.equal(r.body.openSubsonic, true);
   return r.body;
 }
 function subFail(r, code, label) {
@@ -210,7 +210,7 @@ async function run() {
 
   try {
     await test('Subsonic is disabled by default, with generic credential failures and XML binary errors', async () => {
-      assert.equal(overview.Version, '0.4.0');
+      assert.equal(overview.Version, '0.5.1');
       const disabled = await subCall('ping', { ...API_AUTH });
       assert.equal(disabled.headers.get('content-type').includes('application/json'), true); subFail(disabled, 40, 'disabled ping');
       const raw = await subRaw('ping', { ...AUTH });

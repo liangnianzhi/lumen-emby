@@ -34,7 +34,7 @@ pub fn init_schema(db: &Db) -> AppResult<()> {
 }
 
 #[derive(Debug, Clone)]
-struct Policy { enabled: bool, reclaim_downloads: bool, reclaim_subtitles: bool, grace_secs: u64, idle_secs: u64 }
+struct Policy { enabled: bool, reclaim_downloads: bool, reclaim_subtitles: bool, reclaim_remote: bool, grace_secs: u64, idle_secs: u64 }
 impl Policy {
     fn read(db: &Db) -> AppResult<Self> {
         let get = |k: &str| db.get_setting(k).ok().flatten().unwrap_or_default();
@@ -42,12 +42,13 @@ impl Policy {
             enabled: get("lifecycle_enabled") != "0",
             reclaim_downloads: get("lifecycle_reclaim_downloads") == "1",
             reclaim_subtitles: get("lifecycle_reclaim_subtitles") == "1",
+            reclaim_remote: get("lifecycle_reclaim_remote") == "1",
             grace_secs: get("lifecycle_grace_secs").parse::<u64>().unwrap_or(DEFAULT_GRACE).min(604_800),
             idle_secs: get("lifecycle_idle_secs").parse::<u64>().unwrap_or(DEFAULT_IDLE).min(604_800),
         })
     }
-    fn json(&self) -> Value { json!({"Enabled": self.enabled, "ReclaimDownloads": self.reclaim_downloads, "ReclaimSubtitles": self.reclaim_subtitles, "GraceSeconds": self.grace_secs, "IdleSeconds": self.idle_secs}) }
-    fn allows(&self, kind: &str) -> bool { self.enabled && ((kind == "media" && self.reclaim_downloads) || (kind == "subtitle" && self.reclaim_subtitles)) }
+    fn json(&self) -> Value { json!({"Enabled": self.enabled, "ReclaimDownloads": self.reclaim_downloads, "ReclaimSubtitles": self.reclaim_subtitles, "ReclaimRemote": self.reclaim_remote, "GraceSeconds": self.grace_secs, "IdleSeconds": self.idle_secs}) }
+    fn allows(&self, kind: &str) -> bool { self.enabled && ((kind == "media" && self.reclaim_downloads) || (kind == "subtitle" && self.reclaim_subtitles) || (kind == "remote" && self.reclaim_remote)) }
 }
 #[derive(Debug, Clone)]
 struct Access { last_access: i64, active: bool, stopped_at: Option<i64> }
@@ -88,7 +89,8 @@ pub fn refresh_policy(state: &AppState) -> AppResult<()> {
     // and still mark the lease reclaimed while owned bytes remain on disk.
     let restricted = (prev.enabled && !new.enabled)
         || (prev.reclaim_downloads && !new.reclaim_downloads)
-        || (prev.reclaim_subtitles && !new.reclaim_subtitles);
+        || (prev.reclaim_subtitles && !new.reclaim_subtitles)
+        || (prev.reclaim_remote && !new.reclaim_remote);
     if restricted {
         let c = state.db.conn.lock().map_err(|_| dberr("lock poisoned"))?;
         c.execute("UPDATE lifecycle_leases SET state='paused',stopped_at=NULL WHERE state IN ('active','grace')", []).map_err(dberr)?;
@@ -166,6 +168,18 @@ pub fn register_subtitle(state: &AppState, item_id: &str, path: &Path) {
     if !(p.enabled && p.reclaim_subtitles) { return; }
     register(state, Some(item_id), "", "subtitle", path, "subtitle_provider");
 }
+/// Track only cloud copies created by Lumen, and only while remote reclamation is enabled.
+/// The returned flag records that deletion is authorized against this exact owned object.
+pub fn register_remote(state: &AppState, item_id: &str, storage_id: &str, provider: &str, locator: &str, size: u64) -> AppResult<bool> {
+    let Some(p)=current_policy(state) else { return Ok(false); };
+    if !(p.enabled && p.reclaim_remote) { return Ok(false); }
+    if state.db.get_item(item_id)?.is_none() { return Ok(false); }
+    let key = crate::cloud::remote_locator(storage_id, provider, locator);
+    let origin = if provider == "openlist" { "openlist_upload" } else { "cloud115_upload" };
+    let c=state.db.conn.lock().map_err(|_| dberr("lock poisoned"))?;
+    c.execute("INSERT INTO lifecycle_owned(item_id,kind,path,origin,size_bytes,created_at,state) VALUES (?1,'remote',?2,?3,?4,?5,'active') ON CONFLICT(kind,path) DO UPDATE SET item_id=excluded.item_id,origin=excluded.origin,size_bytes=excluded.size_bytes,state='active',reclaimed_at=NULL",params![item_id,key,origin,size.min(i64::MAX as u64) as i64,now_unix()]).map_err(dberr)?;
+    Ok(true)
+}
 fn register(state: &AppState, known_item: Option<&str>, library_id: &str, kind: &str, path: &Path, origin: &str) {
     let canonical = match std::fs::canonicalize(path) { Ok(p) => p, Err(e) => { log::warn!("lifecycle ledger skipped {}: {e}", path.display()); return; } };
     let size = std::fs::metadata(&canonical).map(|m| m.len().min(i64::MAX as u64) as i64).unwrap_or(0);
@@ -238,10 +252,11 @@ async fn reclaim_due(state:&AppState,due:&Due,now:i64)->Result<Option<u64>,Strin
         return Ok(None);
     }
     let resources=active_resources(state,&due.item_id).map_err(|e|e.to_string())?;
-    let mut saved=0u64; let mut failures=Vec::new(); let mut media_deleted=false; let mut protected=false;
+    let mut saved=0u64; let mut failures=Vec::new(); let mut media_deleted=false; let mut remote_done=false; let mut protected=false;
     for res in resources {
         if !pol.allows(&res.kind) { protected=true; continue; }
-        match remove_owned(&res.path).await {
+        let removal = if res.kind == "remote" { crate::cloud::delete_remote(state, &res.path).await } else { remove_owned(&res.path).await };
+        match removal {
             Ok((bytes,existed))=>{
                 saved+=bytes;
                 let c=state.db.conn.lock().map_err(|_| "database lock unavailable".to_string())?;
@@ -249,11 +264,13 @@ async fn reclaim_due(state:&AppState,due:&Due,now:i64)->Result<Option<u64>,Strin
                 drop(c);
                 if res.kind=="subtitle" { cleanup_subtitle_metadata(state,&due.item_id,&res.path,now); }
                 else if res.kind=="media" && existed { media_deleted=true; }
+                else if res.kind=="remote" { remote_done=true; }
             }
             Err(e)=>failures.push(e),
         }
     }
     if media_deleted { cleanup_media_item(state,&due.item_id); }
+    if remote_done { cleanup_remote_item(state,&due.item_id); }
     if protected {
         // A concurrent policy update may have withdrawn this class after the lease was claimed.
         // Preserve remaining owned resources and disarm the lease until a fresh playback.
@@ -302,6 +319,25 @@ fn cleanup_media_item(state:&AppState,item_id:&str) {
     }
 }
 
+fn cleanup_remote_item(state:&AppState,item_id:&str){let _=crate::links::remove_link(&state.db,item_id);}
+/// Explicit admin reclaim of one tracked remote copy, still guarded by exact remote ownership checks.
+pub async fn reclaim_remote_now(state:&AppState,item_id:&str)->Result<u64,String>{
+    let owned:Option<(i64,String)>= {let c=state.db.conn.lock().map_err(|_|"database lock unavailable".to_string())?;c.query_row("SELECT id,path FROM lifecycle_owned WHERE kind='remote' AND item_id=?1 AND state='active' ORDER BY id DESC LIMIT 1",params![item_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?};
+    let (id,path)=owned.ok_or_else(||"没有由 Lumen 持有且可回收的临时远端副本（保留策略或回收策略未启用）".to_string())?;
+    let (bytes,existed)=crate::cloud::delete_remote(state,&path).await?;
+    let now=now_unix();
+    {
+        // Ownership and lease accounting commit together; a failed transaction leaves the reclaim retryable.
+        let mut c=state.db.conn.lock().map_err(|_|"database lock unavailable".to_string())?;
+        let tx=c.transaction().map_err(|e|format!("账本事务启动失败：{e}"))?;
+        tx.execute("UPDATE lifecycle_owned SET state=?1,reclaimed_at=?2 WHERE id=?3",params![if existed{"reclaimed"}else{"missing"},now,id]).map_err(|e|format!("账本更新失败：{e}"))?;
+        tx.execute("UPDATE lifecycle_leases SET state='reclaimed',reclaim_count=reclaim_count+1,bytes_saved=bytes_saved+?1,last_access=?2,stopped_at=NULL WHERE item_id=?3",params![bytes.min(i64::MAX as u64) as i64,now,item_id]).map_err(|e|format!("租约更新失败：{e}"))?;
+        tx.commit().map_err(|e|format!("账本提交失败：{e}"))?;
+    }
+    if let Ok(mut inner)=state.lifecycle.inner.lock(){inner.access.remove(item_id);}
+    cleanup_remote_item(state,item_id);
+    Ok(bytes)
+}
 /// Compact console projection. Active/grace is overlaid from the live lease map.
 pub fn overview(state:&AppState)->AppResult<Value> {
     let live:HashMap<String,Access>=state.lifecycle.inner.lock().map_err(|_|dberr("lock poisoned"))?.access.iter().map(|(k,v)|(k.clone(),v.clone())).collect();

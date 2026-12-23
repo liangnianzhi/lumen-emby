@@ -1,4 +1,4 @@
-# 内置 Subsonic / OpenSubsonic 音乐网关（v0.4.0）
+# 内置 Subsonic / OpenSubsonic 音乐网关（v0.5.1）
 
 Navidrome 类音乐客户端通常使用 Subsonic/OpenSubsonic HTTP 协议，而不是一个名为“Navidrome”的私有协议。Lumen v0.4 在同一 Rust 进程、同一 SQLite 索引与同一端口上集成了该协议的实用只读子集；它不是 Navidrome 的衍生版，也没有另装 Go 服务或 sidecar。实现见 [subsonic.rs](../src/subsonic.rs)。
 
@@ -26,7 +26,7 @@ Content-Type: application/json
 - `GET /rest/<方法>`、`GET /rest/<方法>.view`；`POST` 的 `application/x-www-form-urlencoded` 表单也支持。请求体或查询参数大小写按子模块实现解析；客户端通常用 `.view`。
 - 必需参数：`u` 用户名、`v` 客户端版本参数、`c` 客户端名称。`v`、`c` 缺失或凭据不全返回错误。
 - 认证：`p=明文密码`；`p=enc:<十六进制编码的 UTF-8 密码>`；或经典盐值校验 `t=md5(password+salt)`（小写十六进制）加 `s=salt`。`apiKey` 目前明确拒绝，返回错误码 42；不接受匿名网关请求。
-- 默认 XML；传 `f=json` 返回 JSON。响应版本字段为 `version: 1.16.1`、`type: lumen`、`serverVersion: 0.4.0`、`openSubsonic: true`。成功 JSON 包在 `subsonic-response`，状态 `ok`；失败 HTTP 仍为 200，状态 `failed` 且带 `error.code`/`error.message`。
+- 默认 XML；传 `f=json` 返回 JSON。响应版本字段为 `version: 1.16.1`、`type: lumen`、`serverVersion: 0.5.1`、`openSubsonic: true`。成功 JSON 包在 `subsonic-response`，状态 `ok`；失败 HTTP 仍为 200，状态 `failed` 且带 `error.code`/`error.message`。
 - 已实测：循环测试覆盖明文、`enc:`、盐值 MD5、POST 表单、带与不带 `.view`、XML/JSON 以及失败外壳。未用真实第三方音乐客户端逐一实联；客户端认证实现差异可能仍需适配。
 
 ## 3. 已实现的方法
@@ -61,6 +61,6 @@ Content-Type: application/json
 
 ## 6. 验证与未验证范围
 
-v0.4 本地自动化使用真实合成 MP3 素材、真实内置协议和 HTTP mock 的 OpenSubtitles；覆盖默认关闭、密码写入不回显/清除、4 类认证表示、POST/XML/JSON、目录/搜索/收藏/播放计数、完整音频字节与多种 Range、下载附件、封面失败语义和共享 Emby 状态。纯 Rust 库测试另有 13 项音乐模块测试（其中若干信封/MD5/歌词算法检查），全库共 54 项单元测试。
+v0.4 本地自动化使用真实合成 MP3 素材、真实内置协议和 HTTP mock 的 OpenSubtitles；覆盖默认关闭、密码写入不回显/清除、4 类认证表示、POST/XML/JSON、目录/搜索/收藏/播放计数、完整音频字节与多种 Range、下载附件、封面失败语义和共享 Emby 状态。纯 Rust 库测试另有 13 项音乐模块测试（其中若干信封/MD5/歌词算法检查），v0.5.0 全库共 54 项；v0.5.1 增加 3 项 115 定位/列表回归后全库共 57 项。v0.5.1 的真实验证对象是资源转存/回放链路中的 WAV 音频，不是 Subsonic 协议或音乐客户端矩阵。
 
 **没有**使用真实 Navidrome 服务端作对照认证，也没有实际登录 Symfonium、DSub、Feishin、Sonixd 等客户端完成矩阵测试；不宣称取得 OpenSubsonic 认证标志。它们是后续适配的方向。生产使用前请用无足轻重的测试曲库验证客户端，并保留原始文件。

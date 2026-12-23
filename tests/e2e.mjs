@@ -89,7 +89,7 @@ async function run() {
 
   await test('overview exposes v0.4 native probing, direct-only playback and LAN-open administration', async () => {
     const r = await get('/lumen/admin/overview'); expectStatus(r, 200);
-    assert.match(r.json.Version, /^0\.4\./); assert.equal(r.json.Access.Mode, 'lan-open'); assert.equal(r.json.Access.LoginRequired, false); assert.equal(r.json.LocalUser.Name, before.LocalUser.Name);
+    assert.match(r.json.Version, /^0\.5\./); assert.equal(r.json.Access.Mode, 'lan-open'); assert.equal(r.json.Access.LoginRequired, false); assert.equal(r.json.LocalUser.Name, before.LocalUser.Name);
     assert.equal(r.json.Transcoding.Enabled, false); assert.equal(r.json.MetadataProbe.Native, true); assert.equal(r.json.MetadataProbe.Ffprobe, null);
     assert.ok(r.json.TotalItems >= before.TotalItems + 10); for (const k of ['Movie','Episode','Audio','Series','Season','MusicAlbum','MusicArtist']) assert.ok(r.json.ItemCounts[k] >= 1, 'missing type ' + k);
     const libs = (await get('/lumen/admin/libraries')).json; assert.ok(Array.isArray(libs)); for (const id of state.libIds) assert.ok(libs.some((l) => l.Id === id && Array.isArray(l.Paths) && l.LastScanAt > 0));

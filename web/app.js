@@ -322,8 +322,8 @@
     }).catch(function (e) { if (state.player !== p) return; playerMessage('无法开始播放', e.message || '请稍后重试。'); });
   }
   /* 自动化控制台 */
-  var KIND_LABEL = { rss:'RSS 订阅', atom:'Atom 订阅', url:'音视频直链', telegram:'Telegram 频道', cloud115:'115 网盘', tmdb:'TMDB 目录订阅' };
-  var KIND_ICON = { rss:'rss', atom:'rss', url:'link', telegram:'send', cloud115:'cloud' };
+  var KIND_LABEL = { rss:'RSS 订阅', atom:'Atom 订阅', url:'音视频直链', telegram:'Telegram 频道', cloud115:'115 网盘', openlist:'OpenList 目录', tmdb:'TMDB 目录订阅' };
+  var KIND_ICON = { rss:'rss', atom:'rss', url:'link', telegram:'send', cloud115:'cloud', openlist:'cloud' };
   var JOB_STATUS = { queued:['排队中','gray'], downloading:['下载中','blue'], completed:['已完成','teal'], failed:['失败','red'] };
   var SUB_STATUS = { queued:['排队中','gray'], working:['匹配中','blue'], completed:['已保存','teal'], not_found:['未找到','gray'], failed:['失败','red'] };
   function providerLabel(p) { return p === 'opensubtitles' ? 'OpenSubtitles' : p === 'assrt' ? 'Assrt 射手' : p; }
@@ -405,8 +405,9 @@
     html += '<div class="admin-note">边界与安全：所有来源均只使用官方公开接口；不抓取登录 Cookie、不逆向私有分享接口、不绕过验证码，不保存个人 Telegram 账号会话。管理员页面与设置接口在局域网内免登录开放，请只在可信局域网使用。115 官方开放平台曾公告服务调整，令牌是否可用取决于官方当前政策；Telegram 云 Bot API 的文件大小也受官方限制。外部 TMDB、SubHD 或来源链接的可用性取决于你的网络与平台政策。</div>';
     html += window.LumenAdminV03.extraAdmin(o, a);
     html += window.LumenAdminV04.extraAdmin(o, a);
+    html += window.LumenAdminV05.extraAdmin(o, a);
     html += '<div class="about-strip"><span>' + esc(o.ServerName || 'Lumen') + ' · v' + esc(o.Version || '') + '</span><span>访问方式：局域网免登录</span><span>已运行 ' + esc(fmtUptime(o.UptimeSeconds)) + '</span><span>链接按需流式 · 观看后按策略回收 · Emby + Subsonic 双协议 · 纯 Rust · 无转码</span></div>';
-    $('#view').innerHTML = html; if (window.LumenAdminV03.polish) window.LumenAdminV03.polish(); if (window.LumenAdminV04.polish) window.LumenAdminV04.polish(); scheduleAdminRefresh();
+    $('#view').innerHTML = html; if (window.LumenAdminV03.polish) window.LumenAdminV03.polish(); if (window.LumenAdminV04.polish) window.LumenAdminV04.polish(); if (window.LumenAdminV05.polish) window.LumenAdminV05.polish(); scheduleAdminRefresh();
   }
 
   /* 弹窗与表单 */
@@ -431,19 +432,20 @@
     if (kind === 'cloud115') return '<div class="info-box"><b>115 官方开放接口模式：</b>Lumen 通过 proapi.115.com 的开放接口列举你授权账号下的自有文件并解析下载地址，不解析他人分享链接，不使用 Cookie 或私有接口。官方开放平台曾公告服务调整，实际可用性取决于官方当前政策。令牌过期后需要重新获取并更新。</div><div class="field"><label for="src-115-token">访问令牌 Access Token</label><input id="src-115-token" type="password" autocomplete="new-password"' + (editing ? '' : ' required') + ' placeholder="' + (ph || '填写 115 开放平台 OAuth 访问令牌') + '"><span class="hint">令牌仅保存在本机数据库，不会显示在界面或任务记录中。</span></div><div class="field"><label for="src-115-folder">目录 ID <small>可选</small></label><input id="src-115-folder" type="text" inputmode="numeric" value="' + esc(cfg.folder_id == null ? '' : cfg.folder_id) + '" placeholder="留空或 0 表示根目录"><span class="hint">只读取指定目录下你有权访问的视频与音频文件，具体收录方式由下方「收录方式」决定。令牌过期后需重新填写。</span></div>';
     return '';
   }
-  function renderSourceConfig(kind, cfg, editing) { $('#src-config').innerHTML = sourceConfigFields(kind, cfg, editing); if (kind === 'tmdb') window.LumenAdminV03.syncTmdbCharts(); }
+  function renderSourceConfig(kind, cfg, editing) { $('#src-config').innerHTML = sourceConfigFields(kind, cfg, editing); if (kind === 'tmdb') window.LumenAdminV03.syncTmdbCharts(); if (window.LumenAdminV05) window.LumenAdminV05.decorateSourceConfig(kind, cfg || {}, editing); }
   function openSourceForm(src, defaultKind) {
     state.editingSourceId = src ? src.Id : null;
     var libs = (state.overview && state.overview.Libraries) || [], kind = src ? src.Kind : (defaultKind || 'rss'), cfg = src ? (src.Config || {}) : {}, isTmdb = kind === 'tmdb';
     if (!libs.length && !isTmdb) { toast('请先添加一个媒体库，作为链接条目的归属库或下载目标。', 'err'); return; }
     var opts = isTmdb ? '<option value="">不绑定媒体库（仅缓存目录元数据）</option>' : '';
     opts += libs.map(function (l) { return '<option value="' + esc(l.Id) + '"' + ((src && src.TargetLibraryId === l.Id) ? ' selected' : '') + '>' + esc(l.Name) + '（' + libTypeLabel(l.CollectionType) + '）</option>'; }).join('');
-    var kinds = [['rss','RSS 订阅'],['atom','Atom 订阅'],['url','音视频直链'],['telegram','Telegram 频道（官方 Bot API）'],['cloud115','115 网盘（官方开放接口）'],['tmdb','TMDB 官方目录（仅元数据）']];
+    var kinds = [['rss','RSS 订阅'],['atom','Atom 订阅'],['url','音视频直链'],['telegram','Telegram 频道（官方 Bot API）'],['cloud115','115 网盘（官方开放接口）'],['openlist','OpenList 目录（已启用的网盘聚合连接）'],['tmdb','TMDB 官方目录（仅元数据）']];
     var delivery = cfg.delivery === 'download' ? 'download' : 'link';
     var deliveryField = isTmdb ? '' : '<div class="field"><label for="src-delivery">收录方式</label><select id="src-delivery"><option value="link"' + (delivery === 'link' ? ' selected' : '') + '>仅登记链接，按需流式播放（推荐，不落盘媒体文件）</option><option value="download"' + (delivery === 'download' ? ' selected' : '') + '>显式下载文件到目标媒体库</option></select><span class="hint">链接模式只存数据库索引与元数据，播放时由 Lumen 代理转发原始字节流；选择下载则沿用原子落盘与断点清理策略。</span></div>';
     var html = modalHead(isTmdb ? 'film' : 'cloud', src ? '编辑采集来源' : '新增采集来源', src ? src.Name : (isTmdb ? '订阅 TMDB 官方榜单元数据' : '发现内容，登记链接或下载入库')) + '<form id="source-form" class="form-grid" autocomplete="off"><div class="form-cols"><div class="field"><label for="src-name">来源名称</label><input id="src-name" type="text" required maxlength="100" value="' + esc(src ? src.Name : '') + '" placeholder="' + (isTmdb ? '例如：本周热门电影' : '例如：周末电影订阅') + '"></div><div class="field"><label for="src-kind">来源类型</label><select id="src-kind"' + (src ? ' disabled' : '') + '>' + kinds.map(function (k) { return '<option value="' + k[0] + '"' + (kind === k[0] ? ' selected' : '') + '>' + k[1] + '</option>'; }).join('') + '</select></div></div><div class="form-cols"><div class="field"><label for="src-target">' + (isTmdb ? '关联媒体库（可选）' : '目标媒体库') + '</label><select id="src-target"' + (isTmdb ? '' : ' required') + '>' + opts + '</select></div><div class="field"><label>启用状态</label><label class="check" style="height:39px"><input id="src-enabled" type="checkbox"' + ((!src || src.Enabled) ? ' checked' : '') + '><span>启用并定时自动检查</span></label></div></div>' + deliveryField + '<div class="form-divider"></div><div id="src-config" class="form-grid">' + sourceConfigFields(kind, cfg, !!src) + '</div><div id="modal-error" class="error-box hidden"></div><div class="modal-actions"><button type="button" class="btn btn-outline" data-close="modal">取消</button><button type="submit" class="btn btn-primary">' + ico('check') + (src ? '保存修改' : '添加并立即检查') + '</button></div></form>';
     openModal(html, true);
     if (isTmdb) window.LumenAdminV03.syncTmdbCharts();
+    if (window.LumenAdminV05) window.LumenAdminV05.decorateSourceForm(src);
   }
   function openLibraryForm(lib) {
     state.editingLibraryId = lib ? lib.Id : null;
@@ -477,12 +479,13 @@
       var tok = $('#src-tg-token').value.trim(), chat = $('#src-tg-chat').value.trim(); if (!src && !tok) return modalError('请填写 Telegram 机器人 Token。'); if (!chat) return modalError('请填写频道 ID 或 @用户名。'); if (tok) cfg.bot_token = tok; cfg.chat_id = chat; cfg.api_base = $('#src-tg-base').value.trim();
     } else if (kind === 'cloud115') {
       var t115 = $('#src-115-token').value.trim(); if (!src && !t115) return modalError('请填写 115 开放平台访问令牌。'); if (t115) cfg.access_token = t115; cfg.folder_id = $('#src-115-folder').value.trim() || '0'; if ($('#src-115-base')) cfg.api_base = $('#src-115-base').value.trim();
+    } else if (kind === 'openlist') { /* 目录连接与路径由 v0.5 扩展读取。 */
     } else return modalError('未知的来源类型。');
-    if (!isTmdb) cfg.delivery = $('#src-delivery').value === 'download' ? 'download' : 'link';
+    if (!isTmdb) { cfg.delivery = $('#src-delivery').value; if (window.LumenAdminV05) { var ext = window.LumenAdminV05.readSourceForm(kind); if (ext.error) return modalError(ext.error); Object.assign(cfg, ext.values); } }
     var btn = form.querySelector('button[type=submit]'); setBusy(btn, true); modalError('');
     var body = { name: name, config: cfg, target_library_id: target || '', enabled: enabled };
     var task = src ? api('/lumen/admin/sources/' + encodeURIComponent(src.Id), { method: 'PATCH', body: body }) : api('/lumen/admin/sources', { method: 'POST', body: Object.assign({ kind: kind }, body) });
-    return task.then(function () { closeModal(); toast(src ? '来源已保存，将在下次检查时生效' : isTmdb ? '目录订阅已添加，正在后台拉取官方榜单' : cfg.delivery === 'download' ? '来源已添加，正在后台检查并下载' : '来源已添加，正在后台检查并登记链接', 'ok'); return loadAdmin(state.seq); }).catch(function (e) { setBusy(btn, false); modalError(e.message); });
+    return task.then(function () { closeModal(); toast(src ? '来源已保存，将在下次检查时生效' : isTmdb ? '目录订阅已添加，正在后台拉取官方榜单' : cfg.delivery === 'download' ? '来源已添加，正在后台检查并下载' : cfg.delivery === 'transfer' ? '来源已添加，正在后台检查并转存到所选存储' : '来源已添加，正在后台检查并登记链接', 'ok'); return loadAdmin(state.seq); }).catch(function (e) { setBusy(btn, false); modalError(e.message); });
   }
   function submitLibrary(form, editingId) {
     var lib = editingId ? findLib(editingId) : null, name = $('#lib-name').value.trim(), type = lib ? lib.CollectionType : $('#lib-type').value, mixed = type === 'mixed';
@@ -577,6 +580,7 @@
   }
   window.LumenAdminV03.attach({ esc:esc, ico:ico, api:api, toast:toast, loadAdmin:loadAdmin, confirmDialog:confirmDialog, setBusy:setBusy, modalError:modalError, openDetail:openDetail, state:function () { return state; } });
   window.LumenAdminV04.attach({ esc:esc, ico:ico, api:api, toast:toast, loadAdmin:loadAdmin, confirmDialog:confirmDialog, setBusy:setBusy, state:function () { return state; } });
+  window.LumenAdminV05.attach({ esc:esc, ico:ico, api:api, toast:toast, loadAdmin:loadAdmin, confirmDialog:confirmDialog, setBusy:setBusy, state:function () { return state; } });
   hydrate(); bindEvents(); boot();
 
 

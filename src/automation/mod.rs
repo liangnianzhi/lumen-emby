@@ -2,7 +2,7 @@
 pub mod api;
 mod download;
 pub(crate) mod sources;
-mod subtitles;
+pub(crate) mod subtitles;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
@@ -242,10 +242,23 @@ pub async fn poll_source(state: &Arc<AppState>, id: &str) -> Value {
             let mut skipped = 0usize;
             let mut linked = 0usize;
             // Existing automation sources stay downloadable when explicitly configured; new sources default to zero-copy link items.
-            let link_mode = source.config.get("delivery").and_then(Value::as_str).map(|v| v != "download").unwrap_or(true);
+            let delivery = source.config.get("delivery").and_then(Value::as_str).unwrap_or("link");
             let mut warnings = outcome.warnings;
             for d in &outcome.items {
-                if link_mode {
+                if delivery == "transfer" {
+                    let target = source.target_library_id.as_deref().unwrap_or("");
+                    let storage = source.config.get("target_storage_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).or_else(|| source.config.get("storage_id").and_then(Value::as_str)).unwrap_or("");
+                    let retention = source.config.get("retention").and_then(Value::as_str).unwrap_or("keep");
+                    let remote_dir = source.config.get("target_path").and_then(Value::as_str);
+                    let name = d.file_name.as_deref().unwrap_or(&d.title);
+                    match crate::transfer::enqueue(state, Some(&source.id), storage, &source.kind, &d.dedupe, &d.title, &d.url, &d.headers, name, remote_dir, target, retention, d.size.unwrap_or(0)) {
+                        Ok(true) => queued += 1,
+                        Ok(false) => skipped += 1,
+                        Err(e) => { warnings.push(format!("一条转存请求未能入队：{e}")); }
+                    }
+                    continue;
+                }
+                if delivery != "download" {
                     match crate::links::ingest(state, &source, d) {
                         Ok(true) => {
                             linked += 1;
@@ -261,7 +274,7 @@ pub async fn poll_source(state: &Arc<AppState>, id: &str) -> Value {
                 match enqueue(&state.db, Some(&source.id), &source.kind, &dedupe, &d.title, &d.url, &d.headers, d.file_name.as_deref(), source.target_library_id.as_deref(), d.size) {
                     Ok(true) => queued += 1,
                     Ok(false) => skipped += 1,
-                    Err(e) => log::warn!("enqueue failed: {e}"),
+                    Err(e) => { log::warn!("enqueue failed: {e}"); warnings.push(format!("一条直接下载请求未能入队：{e}")); },
                 }
             }
             let warning_text = if warnings.is_empty() { None } else { Some(trunc(&warnings.join("；"), 500)) };
@@ -298,11 +311,13 @@ pub fn spawn_worker(state: Arc<AppState>) {
     tokio::spawn(async move {
         if let Ok(c) = state.db.conn.lock() {
             let _ = c.execute("UPDATE auto_jobs SET status='queued' WHERE status='downloading'", []);
+            let _ = c.execute("UPDATE transfer_jobs SET status='queued' WHERE status IN ('fetching','uploading')", []);
             let _ = c.execute("UPDATE subtitle_jobs SET status='queued' WHERE status='working'", []);
         }
         loop {
             poll_due_sources(&state).await;
             if let Err(e) = download::process_next(&state).await { log::warn!("download worker: {e}"); }
+            if let Err(e) = crate::transfer::process_next(&state).await { log::warn!("transfer worker: {e}"); }
             if let Err(e) = subtitles::process_next(&state).await { log::warn!("subtitle worker: {e}"); }
             let reclaimed = crate::lifecycle::sweep(&state).await;
             for warning in reclaimed.errors { log::warn!("lifecycle sweep: {warning}"); }

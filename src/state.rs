@@ -23,6 +23,8 @@ impl AppState {
         db.init_automation_schema()?;
         db.init_link_schema()?;
         crate::catalog::init_schema(&db)?;
+        crate::cloud::init_schema(&db)?;
+        crate::transfer::init_schema(&db)?;
         crate::lifecycle::init_schema(&db)?;
         let lifecycle = crate::lifecycle::Lifecycle::new(&db)?;
         let db = Arc::new(db);

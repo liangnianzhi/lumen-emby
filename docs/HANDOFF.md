@@ -1,100 +1,100 @@
-# Lumen v0.4.0 维护交接
+# Lumen v0.5.1 维护交接
 
-本文记录这一轮开发结束时的真实状态、设计理由、易回归边界和下一步。功能用法看 [README.md](../README.md)，协议细节看 [COMPATIBILITY.md](COMPATIBILITY.md)，生命周期与音乐接口分别看 [LIFECYCLE.md](LIFECYCLE.md)、[SUBSONIC.md](SUBSONIC.md)。仓库是原创的 Lumen，不是 Navidrome/Gonic/Jellyfin 的改名或 Go 服务打包。
+日期：2026-12-23。交付目录 `C:/Users/123/Desktop/Github`（无本地 `.git`）；仓库 `liangnianzhi/lumen-emby`，分支 `main`。本文记录本版如何组成、为何这样实现、已验证到哪一步以及接手时容易踩的坑。用户面向说明从 [README](../README.md) 开始，操作细节见 [TRANSFER](TRANSFER.md)、[LIFECYCLE](LIFECYCLE.md)、[SUBSONIC](SUBSONIC.md)。
 
-## 1. 产品方向与版本演进
+## 1. 交付状态
 
-用户最终希望的是“无感化的观影”：Emby 客户端仍有中文海报墙/浏览/播放，但片源优先以链接按需经本机代理流式提供，不默认把整个库持久下载到本机；合法授权能力就绪时快速观看，观看后按明确策略回收 Lumen 自己新增的临时副本。音乐客户端也应能通过同一项目听歌。工作必须遵守版权、服务条款和官方开放能力边界，不实现盗版采集、验证码/DRM 绕过或非官方 115 跨账号转存。
+- Cargo.toml / Cargo.lock 版本 **0.5.1**。`sha1 = 0.10` 用于官方上传整文件/范围摘要；其余为原有 Rust 单二进制依赖。v0.5.1 是真实账号验证暴露缺陷后的补丁，不新增存储类型或外部服务依赖。
+- 最终 Windows x64 GNU/UCRT release：**5,045,248 字节 ≈ 4.8115 MiB**，SHA-256 `dea53e8d56e45499f8eba0741cd7c25061c83acc150a366608b089a0ed4b0d73`，在交付 `dist/lumen-windows-x86_64.exe`；最终 GNU 构建 0 warning，复用依赖缓存的增量构建 35.07s。v0.5.0 的旧二进制/哈希仅作历史。
+- v0.5.1 最终本地通过 **115 项**：GNU debug 库单测57（含新增3项115定位/真实紧凑列表结构回归）；最终 GNU release 上的 Node 集成核心E2E16、自动化8、链接8、生命周期/音乐11、转存15，共58项。v05 最终 run `mxzufc5a`；真实账号小规模验证与本地模拟分开记录，不冒称全部功能在真实供应商上通过。
+- v0.5.0 的历史空载10项合成扫描为 WorkingSet64 9,867,264 B、Private 3,010,560 B，仅见 [MEASUREMENTS](MEASUREMENTS.md)。v0.5.1 未重新测量空载内存、吞吐或并发，不把旧数字标成新产物实测。
+- v0.5.1 验证后已停止隔离实测服务和本地探针、关闭测试终端、清理系统 Temp 中本次工具链/FFmpeg/夹具/隔离数据及工作区构建缓存；最终交付文件计数以发布核对为准。产品工作区不保留真实或模拟凭据数据目录；真实凭据只存在于用户自行配置、验证后删除的隔离目录。Cargo/Rust 全局缓存位于用户目录，不属于交付。
+- CI workflow 增加 `transfer` 分片，仍只有配置；本轮未运行远端 Actions、未创建正式 GitHub Release。
 
-- **v0.1**：轻量 Emby 兼容 Rust 服务器、原生探测、局域网模式；早期转码雏形后来移除。
-- **v0.2**：中文免登录 Web 管理台；RSS/Atom/Telegram/OpenSubtitles/Assrt 等自动化；显式下载、字幕、115 自有授权文件适配；首轮公开仓库与 Release 工作流配置。
-- **v0.3**：链接优先默认交付、虚拟链接条目/实时代理 Range、本地 STRM 指针、TMDB 官方目录元数据与归因、内嵌字幕只读通告、独立历史 v03 模块；公开仓库文本核验。SubHD/Douban 经调研无公开官方 API 的边界设在文档。
-- **v0.4（当前）**：在一个 Rust 二进制内集成 Subsonic/OpenSubsonic 类音乐入口；权限受控的资源所有权账本、播放租约、停止宽限与空闲回退回收；收紧撤回权限保护。所有重复的进展以 v0.4 文档为准。
+## 2. 为什么仍是 Rust 单一原创项目
 
-## 2. 当前基线状态
+v0.4 调研已决定不重写 Go/Navidrome 或捆绑 GPL sidecar：现有 Emby、媒体扫描、链接解析、生命周期与 SQLite 状态都要共享；独立服务器会增加进程、端口、DB、权限及分发成本。v0.5 延续第一方 Rust，新增存储/转存均在本进程模块内，使用既有 reqwest rustls、rusqlite、axum/tokio 与 sha1/hmac/sha2。OpenList 是用户自选的独立服务，但 Lumen 仅做客户端适配，不打包它；没有 Go 编译器或运行时链接。
 
-- 源码、内嵌前端、测试、脚本、工作流和文档为 **v0.4.0**，Cargo.toml 与 Cargo.lock 一致。
-- 最终本地结论：库单测 **54**、核心 E2E **16**、自动化隔离复跑 **8**、v0.3 无嵌入场景 **8**、v0.4 **11**，合计本地 **97 项通过**。详细范围、边界与复跑注意事项见 [TESTING.md](TESTING.md)。
-- 最终 Windows x64 GNU/UCRT release 由 WinLibs MinGW-w64 GCC 16.2.0 工具链实建，最终重新构建测得 **32.00 秒**，0 warnings，产物 **4,790,272 字节（4.568 MiB）**，SHA-256 <code>dc8c2061f673fb881820938bc5956e0f85574b8e6b39414d20be65a3172b5d97</code>，交付保留于忽略的 <code>dist/lumen-windows-x86_64.exe</code>。本地 release 只单独启动核验 health/overview/defaults 与空载采样，未在 release 重跑全部 97，不代表 GitHub Actions 成功。
-- 空载（10 项本地合成种子，无来源/下载/播放/字幕任务）稳定 WorkingSet **9,728,000 B = 9.277 MiB**，Private **2,977,792 B = 2.840 MiB**；测量范围/旧版数字严格见 [MEASUREMENTS.md](MEASUREMENTS.md)。不宣传并发/跨平台基准。
-- GitHub 仓库 https://github.com/liangnianzhi/lumen-emby ，基线 main；本地工作目录无 .git，之前通过经授权的 GitHub MCP 按文件推送文本并远端比对。交付收尾只保留源代码文本/产物，开发缓存清理情况见第 9 节。没有正式 v0.4 Release 资产或真实账号验收。
+## 3. 模块地图与数据流
 
-## 3. 架构地图
+| 路径 | 职责 / v0.5 要点 |
+|---|---|
+| `src/cloud.rs` | 连接 DB、验证/合并/脱敏、OpenList Admin API、115 Open API 上传与 downurl、远端删除/定位。`pub upload/resolve_remote/delete_remote` 供转存/链接/生命周期调用。 |
+| `src/transfer.rs` | `transfer_jobs` 持久化顺序队列、抓取暂存、上传、核验、索引/归属、任务视图与手工 API。 |
+| `src/lifecycle.rs` | 本地下载/字幕/远端副本的 `lifecycle_owned` 资源与租约。v0.5 `Policy.reclaim_remote`、`register_remote`、`reclaim_remote_now`、remote 到期删法。 |
+| `src/links.rs` | `resolve_link` 按 provider 取临时地址；`ingest` 创建虚拟条目；新 provider `openlist`、`cloud115_upload`。 |
+| `src/automation/mod.rs` | 来源轮询与投递分派；worker 启动重置未完成转存/下载状态，每2s tick。 |
+| `src/automation/api.rs` | 配置验证、设置和自动化视图（含 Storages/Transfers/Libraries）；秘密脱敏。 |
+| `src/automation/sources.rs` | 既有 RSS/Atom/url/telegram/115/TMDB 等适配；新增 `poll_openlist` 只列目录建可播发现项，不盲目递归/不分片文件。 |
+| `src/automation/subtitles.rs`、`download.rs` | v0.4 既有字幕/显式下载流水线；v0.5 未改成经过云端中转，直接下载仍是本地库投递。 |
+| `src/lib.rs`、`state.rs`、`web.rs`、`config.rs` | 路由挂载、schema 初始化与生命周期对象、内嵌 admin-v05、启动配置。 |
+| `web/admin-v05.js` | 存储连接/资源转存、来源投递扩展、动态刷新/确认；通过 `window.LumenAdminV05` 挂接 app.js。 |
+| `web/app.js`、`web/index.html` | v0.5 钩子与文案/脚本加载；保留 v03/v04 模块。 |
+| `tests/v05.mjs` | 15 项零 npm 本地模拟验收；详见测试文档。 |
+| `docs/TRANSFER.md` | 本版运维、接口、115 官方流程、风险边界的权威入口。 |
 
-Rust 单进程：axum/tokio 提供 HTTP，reqwest rustls 出站，rusqlite bundled SQLite，Tokio 周期 worker 轮询采集/任务并 sweep 生命周期。前端是编译时 include_str! 嵌入的普通 HTML/CSS/JS，不需要 Node 运行时或单独静态服务器。
+### 3.1 投递路径
 
-| 路径 | 职责/维护要点 |
-| --- | --- |
-| src/lib.rs | 构造路由、挂载 Emby/admin/web 与独立 /rest/:endpoint 网关、路由权限中间件和路径规范化。增加模块/端点时注意 normalize_path 必须保持原 /rest 路径与 query。 |
-| src/config.rs, state.rs | 环境配置/clamp、AppState（DB/config/扫描锁/启动信息/生命周期）。环境只用于运行配置，数据库管理设置覆盖业务值。 |
-| src/db.rs, models.rs | SQLite schema/迁移式 init、条目/UserItemData/PlaySession/设置持久化。删除 item 事务处理关联数据。 |
-| src/scanner.rs, probe.rs, embedded.rs, media.rs | 原生媒体探测、内嵌轨通告、扫描入库；media::serve_direct/serve_image 为 Emby 与 Subsonic 共用字节入口。 |
-| src/links.rs, catalog.rs, nfo.rs | 虚拟链接目标、实时解析/代理、链接条目与 TMDB 公共元数据缓存（海报外链而非下载）。 |
-| src/automation/mod.rs, sources.rs, download.rs, subtitles.rs, api.rs | 三 worker 流程与设置/视图 API；link 默认登记，download 显式走原子下载；自动字幕；115 自有授权 URL 现取。 |
-| src/lifecycle.rs | 新增所有权账本/租约和清理策略；任何写删路径都应保持“opt-in、仅新增、仅本地 owned、权限可撤回”四原则。 |
-| src/subsonic.rs | 独立认证全音乐网关；共享 DB 中的 MusicArtist/MusicAlbum/Audio 与媒体字节、收藏/计数；不要把它误当 Emby 用户自动放行。 |
-| src/admin.rs, items.rs, dto.rs, auth.rs | 管理概览、浏览/播放 DTO、身份与规范化。管理凭据 write-only。 |
-| web/app.js, admin-v03.js, admin-v04.js, index.html, app.css, src/web.rs | 内嵌控制台；v04 段负责 lifecycle 与 Subsonic 独立表单/主逻辑。脚本改动后须重建二进制再用真实浏览器检查，无前端 bundler。 |
-| tests/*.mjs | 无账号外部集成客户端；mock 启本地回环。fixtures 生成由 Python+FFmpeg 仅开发时完成。 |
-| docs/*, README, CHANGELOG, .github/workflows | 运维、协议、测量、验证、发布与交接文本；工作流已经写入但没有实际 Actions 运行证据。 |
+- `delivery=link`（默认）：RSS 等引用上游 URL；OpenList 按需链接；没有全量媒体落盘。播放入口经 `links::resolve_link` 取临时地址、headers 再由 `media` 转发/直连。
+- `delivery=download`：v0.2 本地媒体库投递，完成后扫描库；只在启用生命周期登记策略时登记新媒体，再自动字幕。OpenList 不许走这个未实现的直接下载模式。
+- `delivery=transfer`：`poll_source` 取 `Discovered` 后 `transfer::enqueue`。自动去重键基于 `auto_seen`；手工 URL 入口生成独立键。非 TMDB 来源基本共用，但目标规则有差别。OpenList 来源必须区分读取 `storage_id` 与可选显式目标 `target_storage_id`；其它来源目标用 `storage_id`。
 
-## 4. 核心设计与安全不变量
+### 3.2 转存执行
 
-### 链接优先与低持久化
+- `process_next` 每 tick 最多取一个 `queued` → `fetching`，attempts+1。`execute` 顺序抓取源到 `data_dir/staging`，经 `cloud::upload` 上传。这里不是服务器端 driver copy；暂存文件消耗本地盘和出站带宽。
+- 远端命名 `lumen-<job.id 前8位>-<sanitized file_name>`，OpenList 写前 `Overwrite:false` 显式禁止覆盖，期望长度与实际发送字节、上传后大小核验；适配器返回 `Uploaded{remote_path,remote_id,remote_size,provider}`。
+- 上传核验成功后先 `links::ingest` 一个合成来源，provider=`openlist` 或 `cloud115_upload`，指向内部 headers，标题保留任务显示名；随后才可 `lifecycle::register_remote`，因为账本要求条目存在。成功后清除暂存并完成 job。失败为 `failed` 并脱敏错误。
+- `transfer_jobs` 保存源 URL/headers（含授权签名或驱动信息）供后台实际工作，但 `jobs_view` 不输出 URL、临时 raw URL、token/JWT、STS。返回字段包括有/无远端标识、归属状态、字节进度等。不要为了方便调试把整行原始 job 塞入 API/log。
 
-默认来源交付是 **link**，虚拟条目把片源作为可刷新/可撤销的引用，本机不永久存影片字节；播放经本机代理实时向合法上游取流并透传 Range/Content headers。STRM 是实体库内本地小指针文件，不是 API 的 source kind。本地图片尽量存外链 URL 或按原始字节代理，TMDB 公共目录只缓存元数据到库，遵守官方 API 与署名。默认链接播放不等于不需要网络，也不等同上游直链永久/CDN 都支持 Range。115 自己的文件适配在播放/下载解析时取临时 URL；续期、上游失效与真实账号授权待实测。
+### 3.3 归属、保留与删除（核心不变量）
 
-### 生命周期：不是“凡本机视频看完就删”
+1. `register_remote` 只在 `policy.enabled && policy.reclaim_remote` 且条目存在时登记。仅 `retention=ephemeral` 的上传调用它。默认总开关开、远端回收关，因此默认上传是 `keep` 语义的远端副本，**不自动删也不允许手动回收**。完成当时未启用不会追溯。
+2. 远端账本 kind=`remote`，origin `openlist_upload`/`cloud115_upload`，保存 storage ID + provider locator + bytes。`allows(kind)` 必须支持 remote；撤回相应权限要暂停已有 active/grace 租约、清访问计时，恢复不自动武装旧租约。
+3. `reclaim_due` 到期分发：remote 调 `cloud::delete_remote`，不是本地删文件。provider 匹配必须含 `cloud115_upload`；曾经因只匹配 `cloud115` 导致 115 自动回收失败，已修复并由测试覆盖。不要改回只按来源旧 tag 匹配。
+4. 删除前验证：OpenList `fs/get` 比大小后按父目录+叶名 remove；115 列目录核对自有 file_id/name/size 后官方 delete。只允许自己账本中的唯一上传路径，不执行任意删除 API 的调用者传入路径。
+5. 成功后移除虚拟链接/条目索引并结算回收字节、保留 job 历史。远端已不存在可收敛账本为缺失，但不能把别家的文件当自己的删。手动回收仅 completed + RemoteOwned + active；keep/未登记项拒绝。
+6. `DELETE /transfers/:id` 仅终态任务历史/暂存，不是云端删除；`DELETE /storages/:id` 仅连接元数据，活动 job 或活动自有副本引用时阻止，绝不连带删云。
 
-- 总开关 lifecycle_enabled 默认 true，只决定账本/租约机制是否生效；reclaim_downloads 与 reclaim_subtitles 默认 false，不因升级自动删文件。
-- 只有显式 download 模式中 **Lumen 自己完成的新下载媒体**，以及 OpenSubtitles/Assrt **Lumen 自己新保存的受管 SRT**，在启用相应权限后才通过 register_download/register_subtitle 写入所有权账本。既有扫描原件、外部路径与链接目标绝不纳入删除；下载未访问就不启动“看完计时”。
-- 播放 Started/Progress 维持保护；Stopped 进入可配置 grace；无 Stopped 的访问以 idle fallback 到期。范围续读只更新内存 access，避免每 Range 写盘；状态转折才落账本。后台 2s tick 及手动 sweep 复用策略。
-- 删除仅针对账本 canonical 路径且确认普通 owned 本地文件；失败可重试并保留审计；metadata 清理、历史任务保留 reclaimed 而非偷偷重下。删除数据库条目/空容器不等于删除用户原始媒体。
-- 撤回首选项或总开关会暂停 active/grace 租约并清除内存中的访问计时；到期器不处理受保护项。恢复权限不能凭旧计时器删文件，需要新的访问/播放重新建立租约。该保护是本轮真实修复的 bug，不能为效率而绕过。
-- 目前没有云上传归属账本，不能自动删 115 或伪造回收云空间；上传/离线/降权/权限撤回等官方能力仍仅调研。产品默认不新增本地副本，临时远程缓存未实现为功能，勿把私有提交数解释为有外部缓存。
+## 4. 存储适配和秘密
 
-### Subsonic 音乐入口
+`cloud_storages.config` 在 SQLite 保存 JSON。用户凭据存得可运行但不做静态加密；API 用 `sanitize_storage` 移除 `STORAGE_SECRETS`（token/password/access_token/refresh_token/session_token/otp_code/callback），`ConfiguredSecrets` 不列回调和缓存。更新跳过 `*_configured`，空白秘密保留，null 删，全配置重新校验。不要输出原始 config 到日志/错误。
 
-- 默认关闭，独立启用开关 + 用户/密码；LAN-open 的 Emby 免登录策略不自动放行音乐。密码以明文业务设置存本机 SQLite，不在管理 API/DOM 回传；这是本地自托管服务，生产必须保护磁盘/备份并放可信 LAN/反向代理 HTTPS 后，别直接暴露公网。
-- GET/POST form，/rest/{method} 或 .view，XML 默认/f=json envelope；p可明文或 enc:hex，t=lowercase MD5(password+salt)；apiKey 明确不支持报 42，不把未广告 extension 当已实现。协议错误 HTTP 200 失败壳；二进制失败也用 XML。版本 type/serverVersion 等为目标互操作声明，不等于官方认证。
-- 复用同一音乐库和稳定 ID，仅 Audio 作为歌曲；Artist/Album 聚合与 Emby 统计共享。stream/download 原字节/HEAD/Range 不转码不改码率；scrobble submission=false 只 now-playing/started，不记 playCount；true 才更新共享计数/最后播放并 stopped 启动回收宽限。getPlaylists 空、getPlaylist error70，不支持转码/点唱机/播客。
-- 真实第三方客户端（DSub/Symfonium/Feishin 等）还没逐一连线验收；只能宣称本地 HTTP 协议 fixture 覆盖，不宣称完整兼容认证。
+### OpenList
 
-## 5. 115 官方能力研究结论与代码边界
+- `base_url` + `auth_mode`。token：管理员 API Token 直接 `Authorization` 非 Bearer；password：`SHA256(password-"-"+SALT)` 小写hex，SALT `https://github.com/alist-org/alist`，登录 `/api/auth/login/hash`，缓存 JWT `session_token` 供调用，401 清后重登。模式改变 `update_storage` 清缓存及旧模式专属凭据（切换 password→token 清 password/otp，token→password 清 token），避免旧秘密残留。
+- `/api/me` 检测；调用检查 HTTP 与业务 code。fs/list、fs/get 取 raw_url/header 不转发 admin 认证；上传 PUT `/api/fs/put` 原始字节，`File-Path` 编码，`Overwrite:false`，X-File-Size；删除用 fs/get + fs/remove。未实现 fs/copy 等。v0.5.1 已用用户真实 OpenList 管理员 Token 与 `/115` 驱动验证单个自建探针的上传、Range/完整回放、fs/get 核验与删除；密码模式、其它驱动未实联。
 
-2026-12-22 核验的公开官方文档等资料表明：网页链接只是调研材料，不是 Lumen 已实现集成。
+### 115 官方开放平台
 
-- **秒传**：官方上传初始化（init）支持在给自己授权上传时提供整文件 SHA1/预哈希等，status=2 表示服务端已有内容可完成，status=1 需真实上传 get_token/resume。它是授权上传的优化，不是可凭任意哈希/他人分享跨账号导入；没有真实资质/账号/分段限额实测，不能对用户承诺“任何热片即时入库”。
-- **离线**：官方有离线下载任务/配额/删除等接口，但只能用于合法有权限来源，配额和版权规则严格；Lumen 当前并未接入自动离线缓存，订阅抓任意盗版源不是本项目实现。
-- **官方云内复制**：自有空间文件 copy 等可做优化，不等于跨账号转存。未发现官方通用任意订阅片源进个人库的捷径，不把非官方 API 当官方支持。
-- **现有自有授权读取**：当前 src/automation/sources.rs 只按用户授权的云文件列取/解析播放链接，不新增上传、离线、refresh_token 自动续期、删除云文件。默认域名 proapi.115.com 是既往社区实践配置，非官方明示为第三方资源域；账号资格、审核、频控和 HTTPS/连接可靠性须账号方与官方确认后再实测。管理台及文档不向用户索要明文主密码。
-- **若下一步官方接入**：先获得官方开发者范围/授权，再实现授权码授权与 refresh_token 原子轮换（加密存储需单列威胁模型），上传前哈希/成本检查、临时自有上传账本、配额/速率/失败补偿、显式确认后的自有临时文件清理。删除接口不是即时释放配额或撤回已发 URL 的保证；不得自动删非 Lumen 创建/授权范围外文件。
+- 只接受 access_token Bearer 和可选 HTTP 基址/目录/分片；不读 Cookie，不做扫码主密码。Access token 到期不会自动刷新，refresh_token 只是脱敏集合的一部分，没有 refresh 流程。不要宣传自动续期。
+- `cloud115_upload`: `upload/init` multipart：file_name/file_size/target U_1_<数字>/fileid 小写hex整文件SHA1；可能需 sign_key/sign_check 对应范围大写SHA1重试。status2 还需用自有目录列举核验 file_id/name/size。status1 `get_token?upload_v2=1` 取 AK/SK/SecurityToken，用兼容 OSS V1 HMAC-SHA1 分片上传来处理（分片大小由 cloud meta `_chunk_mib` 来自 config 1..64）；完成 XML 带分片清单、可能回调头，列举自有目录核验。失败分片会尝试 abort。**v0.5.1 关键不变量：`fid/file_id` 与 `pick_code/pc` 不同，最终核验须持久化实际列表条目的独立 `pick_code`；官方真实列表使用紧凑别名 fid/fn/fs/pc，统一归一化但保留选择码。旧 locator 缺 pick 时只能按 folder/file 精确核验后只读回查，不重传。**已用真实账号观察一次小文件上传成功、回放及官方删除；未捕获内部请求确认该次实际走全分片或优化分支，不能声称签名、endpoint、callback、分片界限或限流均逐项真实验证。真实报告见 [REAL-VALIDATION](REAL-VALIDATION.md)。
+- 写 `access_token` 只到官方 API 基址；不对 OpenList 或 raw 下载 URL 转发。播放 `resolve_remote` 用保存/回查的独立 `pick_code` 走官方 downurl 取临时地址；不得用 `file_id` 冒充选择码。删除官方 `/open/ufile/delete` 前列自有目录核对 fid/name/size。真实小文件验证了 Range206、完整200字节同源与官方删除后账本/租约结算；任何实际账号资格/授权范围由用户确认。
 
-## 6. 为何继续第一方 Rust，而不是重写 Go/sidecar
+## 5. 配置、管理 API 与 UI 钩子
 
-评估过 Go 的第一方服务器 Navidrome/Gonic 等成熟方案。若用户目标只是独立音乐服务器它们很好；这里目标是保留同一 Lumen 数据库、媒体字节入口、周期任务/账本、中文无登录 Emby、轻量单二进制。它们不是可任意嵌入的小型 SDK，通常自带 HTTP/DB/扫描/转码边界，和现有模型、路由/回收关联整合成本高于新增协议模块；作为外部 sidecar 又引入另一进程、端口、数据副本、凭据、版本适配、GPL-3.0 合规/许可义务与升级面。Go 语言本身没有问题。我们选择用现有 axum/rusqlite 实现 Subsonic/OpenSubsonic 兼容面，避免架构重写丢失已验证 Emby 功能与资源控制。没有做跨语言吞吐/资源基准，不据小二进制断言 Go 服务差或 Lumen 一定更快。若未来真需成熟转码/大规模多用户管理，可选集成官方/开源组件但要重新评估许可、资源、数据与产品边界，不能无声偷换品牌。
+- 非 TMDB 来源：`delivery` 默认 link，只接受 link/download/transfer；OpenList 禁 download。transfer 日志/校验读 `storage_id`（OpenList 来源另可 target_storage_id）、`retention` 默认keep、`target_path`。目标库、已启用存储、目录形状验证在 automation/api.rs validate_config。OpenList 来源目录 `path` 必需绝对。
+- Settings 新增 `lifecycle_reclaim_remote`；生命周期 `lifecycle_bools` 相应更新；`automation_view` 添加 Libraries（媒体库集合含Id/Name/CollectionType）、Storages、Transfers。别移除 Libraries，前端手工表单依赖它。
+- Admin：`GET/POST /lumen/admin/storages`，`PUT/DELETE /storages/:id`，`POST /storages/:id/check`，`GET /storages/:id/list`；`GET/POST /transfers`，`POST /transfers/:id/retry`，`DELETE /transfers/:id`，`POST /transfers/:id/reclaim`。`GET automation` 已含存储/转移。总路由挂在现有 admin group，保持 /emby 与 /rest 中间件兼容。
+- `web/app.js` v0.5 钩子：KIND_LABEL/KIND_ICON 增加 openlist；renderAdmin 调 V05.extraAdmin，再 polish，底部 attach；renderSourceConfig 渲后 decorateSourceConfig，openSourceForm 后 decorateSourceForm，submitSource 调 readSourceForm；delivery 直接读表单不再只映射 link/download；保存 toast 区分转存。新增 admin-v05.js 嵌入 `src/web.rs` include_str 与 `/web/admin-v05.js` 路由，index.html 在 app.js 前 defer。
+- `H = {esc,ico,api,toast,setBusy,confirmDialog,loadAdmin,state}`；V05 API 用 H.api。转存活动时 polish 定时 H.loadAdmin，遇到 modal 或输入聚焦延后。表单隐藏字段仍可通过 disabled 等合理方式避免误读；每次渲染重新 sync mode，否则首屏显两组字段。旧 v03/v04 hook 要保留。
+- 删除前确认、立即回收前确认、失败重试后自动刷新、仅移除记录不删远端。动态错误/凭据必须 esc/不渲染明文；测试里假 token 从未进 DOM。新增 CSS 尽量复用现有，不应改坏移动/主页面。
 
-## 7. 本轮踩坑与修复经验（防回归）
+## 6. 测试、回归和已修陷阱
 
-1. **Windows canonical path 前缀**：std::fs::canonicalize 得到 verbatim 前缀 \\?\，scanner 存的 media.path 通常没有。register 曾只字符串全等，导致字幕登记而媒体未登记。现在 register 接受 raw/comparable 相等，账本内部保留 canonical 做删除限定；metadata 清理比较忽略前缀、Windows 忽略大小写；SQL 同时比原始/可比路径，避免漏清字幕轨或任务。路径比较改动后用真实 windows 集成回收测试，不可只测 Unix。
-2. **撤回权限不能留下仍 active/grace 的旧计时器**：refresh_policy 检测 enabled 或对应 kind 权限从 true 到 false，UPDATE 租约 paused、stopped_at=NULL 并清内存访问；reclaim_due 对受保护项 continue，若有失败优先报错误、不 finalize 为回收。恢复权限不自动武装旧租约；用户重新访问。测试第 11 场景和 97 总数相关，不能只做 happy path。
-3. **测试环境继承 PowerShell 环境变量**：LUMEN_MOVIES/TVSHOWS/MUSIC/LUMEN_SEED_LIBRARIES 会在启动时建额外库，精确数量断言（如 Audio 4 !== 2）误以为回归。最终 v04 用未 seed 的隔离启动与短超时，finally 清理。开发机曾经历失败测试，不都把失败藏起来或把测试 bug 说成产品 bug。
-4. **自动化偶发等待超时**：最终串行曾 7/8，单独重跑 8/8；不能声称 root cause 已证实/长期零 flaky。如有持续失败保留完整日志核对 worker 时序/网络 mock，而不是无限重跑或放宽断言。
-5. **仅开发链工具，不是运行时**：编译 GNU 需编译器/PATH；素材生成用 bundled Python scripts/make_fixtures.py + FFmpeg；最终产品运行不调用 FFmpeg。清理 target/工具链后想重编需要重新准备，不要删源文件、Cargo.lock、dist 成品。
-6. **实际浏览器测试**：只 curl HTML 不够；嵌入 JS 重建后用真实 builtin headless 操作，检查默认字段、非法 input 原生约束、write-only/clear、toast/回显、XSS 字面转义。浏览器集成脚本曾把宿主变量误写进 evaluate_page 导致宿主 ReferenceError；那是测试脚本错误，不应误报产品 console error。必要时重置浏览器会话，不能伪造截图或宣称真实账号。
-7. **版本/文档漂移**：Cargo.toml、Cargo.lock、health/overview、Subsonic serverVersion、前端标题、测试期望、CHANGELOG、README/docs、release 测量需同步。本轮最终工具链修正为 WinLibs GCC，不复用旧 LLVM-MinGW 或缺修复数字。Actions 配置存在≠成功运行，正式 release 未做。
+- 命令、环境与每套范围见 [TESTING](TESTING.md)。关键：所有运行环境变量是 `LUMEN_` 前缀；Rust库单测用 GNU debug；v0.5.1 五套 Node 集成在最终 GNU release 上运行（v0.5.0 的 release 仅冒烟是历史）。每个改变默认策略的全量脚本用全新数据目录；继承旧种子变量会污染计数。Node脚本仅内置模块，v05 会自起本地模拟服务。
+- v0.5 修复过：`register_remote` 在 ingest 前导致所有权永远不成立 → 调换顺序；115 删除 provider tag 不匹配 → 两种 tag 都处理；OpenList 上传 jobs DTO无 RemoteSize → 测试用实际 BytesDone/Total；前端未初始化 storage mode 两组同现 → polish sync；手工转存表单无库可选 → automation_view 补 Libraries；认证切换旧秘密残留 → 清旧专属；测试期待旧版本号已升到0.5；v0.5.1 修复真实缺陷：115 fid≠pick_code → 保存列表独立选择码并兼容旧 locator 核验回查；真实官方紧凑字段 fid/fn/fs/pc → 列表归一化并同步来源读取；手动立即回收 → 清除内存活跃访问、租约转 reclaimed 并累计 ReclaimCount/BytesSaved。
+- v0.5.1 产品源码在最终修复后冻结并完成构建、115项回归及真实探针回放/回收；之后只同步文档、测试夹具与版本声明，不更改生产行为。验证服务、探针、终端及隔离凭据数据均已清理，最终状态以交付报告为准。
+- 接手改后端/前端后请重新 cargo build/test 与真浏览器；改 v05 测试后 `node --check`。真实账号实验与模拟测试分开记录，不把假 token 或开发者机器路径写进发布资产。
 
-## 8. 常用维护与发布清单
+## 7. 当前风险与后续优先级
 
-1. 修改 Rust：cargo fmt/check；按 BUILD 用 MSVC 或 GNU 工具链 build --locked --lib test。产物运行前先停旧实例，Windows 持有 exe 会拒绝覆盖。
-2. 改前端：Node --check 三个 JS；cargo rebuild 嵌入；真实浏览器 smoke；不用 Node 作为部署依赖。
-3. 对新鲜隔离数据逐套回归（或按 workflow 设 4 shards），记录失败但不改断言掩盖；对设置/磁盘所有权/路径/权限撤回优先补充集成测试。
-4. release --locked，核对 SHA/大小；更新 MEASUREMENTS 测真实最终产物，说明采样环境。GitHub Actions 真运行需另开权限/实际观察日志；本文不伪称已跑。
-5. 公开文本推送以最终 GitHub main 为准，不推 target/缓存/假测试密码/临时媒体/用户数据库；本地无 .git 的工作方式要手动确保新文件全部列出，远端逐文件核对内容。
-6. 交付后按需清理仅本地开发缓存（target/.devtools/.dsh-browser/Temp工具链与素材），保留仓库源、dist 成品、用户数据。用户的媒体与真正的 Telegram/Subsonic 凭据绝不清理。
+1. **真实供应商已有极小规模基线，继续前先读限制**：用户自备真实 OpenList 与 115 账号各一次小文件上传、回放、回收已观察成功，详见 [REAL-VALIDATION](REAL-VALIDATION.md)。未验证的包括 v0.5.1 重复新上传（真实响应结构单测与模拟覆盖新 locator 写入）、OpenList 密码模式/其它驱动、真实大文件/视频/第三方客户端、并发/限流/断点续传/供应商配额释放。任何后续真实测试先取得明确限额授权，只用 Lumen 自建唯一探针，不扫描用户大目录或改既有文件。若接口变化，适配点集中在 cloud.rs，并有协议假服务回归保护。
+2. **中断/幂等**：重启重置 fetching/uploading→queued；暂存可能重用，但真实供应商半成品、已存在同名、重试产生孤儿需要人工/后续对账，不应宣传断点续传完备。可加可恢复上传会话、清理未登记副本、速率/并发限制。
+3. **115续期与多账号**：当前需有效用户 access_token；若做 refresh，必须原子轮换、防日志泄露，并核实资格。不要用非官方接口或伪装授权绕过。
+4. **更大范围**：原生 WebDAV/S3/更多网盘驱动、字幕多来源策略选择、云端播放缓存等可做后续，但本版已交付用户要求的整链真实上传/索引/回收和重要选项，勿将其描述为已内置全部驱动。
+5. **安全**：管理台默认 LAN-open，云管理员 Token/access_token 是高权限秘密；部署只信网络、必要时 TLS反代/主机防火墙，保护 data_dir 权限与备份。当前静态 DB 未做密钥保险箱。
 
-## 9. 当前交付与未完成边界
+## 8. 发布核对
 
-最终收尾已保留源码/文档/测试/脚本/本机已验证 dist exe，删除 workspace target（清理前约 2,016 MiB）及本轮 Temp lumen-* 工具链/FFmpeg/素材/中间测试产物（约 3,470 MiB），共释放开发暂存约 5,486 MiB。清理后工作区约 6 MiB（具体见 MEASUREMENTS）。Cargo 全局缓存可能位于工作区之外，本次未删，也不影响产品运行；重新编译前须重新准备工具链与夹具。仓库只含原创代码/文档和前期素材来源/许可证声明，未带任何实际账号机密。
-
-仍未实现/未实测：真实 115/Telegram/TMDB/字幕账号联调、官方上传秒传/离线/复制/云回收的新增自动化、Douban/SubHD 公开官方接入（当前合规边界为无官方 API 不抓反爬，只人工外链研究）、第三方案客户端逐一实联、音视频解码/转码/DRM/歌单编辑等。后续优先做真实授权实测与端到端验收，再把官方能力纳入有所有权/配额/显式确认的安全账本；没有用户明确授权不扩展盗版采集或绕过服务条款。
+- 工作区交付二进制与源码文档，仓库为公开 GitHub `liangnianzhi/lumen-emby` main（最终提交哈希见交付报告）。文本推送须逐字与本地一致；dist 二进制在本地交付，GitHub Actions 未实跑、未创建正式 Release。
+- 所有验证为本地 Windows 环境；不把本页、旧版说明、模拟测试或一次真实小文件探针解释为供应商 SLA。用户明确要求真正转存与多选项：v0.5 通过官方上传自有 115 与 OpenList 适配实现实际副本流转；v0.5.1 按用户真实账号授权修复并复测 115 回放/回收与手动结算。已实联范围、原始缺陷及仍未验证事项如实写入 [REAL-VALIDATION](REAL-VALIDATION.md)。
