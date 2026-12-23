@@ -1,9 +1,0 @@
-/target/
-/.devtools/
-/data/
-/dist/
-/fixtures/generated/
-*.log
-.env
-.DS_Store
-Thumbs.db
